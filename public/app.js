@@ -1655,6 +1655,12 @@ function chatScrollPlan(prev, { convId, count, force }) {
   if (force || !prev || prev.convId !== convId || prev.near) return { bottom: true, top: 0, added: 0 };
   return { bottom: false, top: prev.top, added: Math.max(0, count - prev.count) };
 }
+
+// chat-updated: lo mandado desde afuera de la app (widget, sesión, LunaticDeck) recarga la conversación abierta.
+// Lo que mandó la propia app ya está en pantalla por el stream.
+function reloadsOpenChat(ev, chat) {
+  return ev.from !== "app" && !chat.streaming && !!chat.conv && chat.conv.id === ev.convId;
+}
 /** Muestra u oculta "Ir a lo último" con el contador de mensajes nuevos. */
 function setJump(show) {
   const b = $("#jump-last");
@@ -3988,8 +3994,7 @@ function connectEvents() {
       if (onHoy()) paintLeft();
     }
     else if (ev.type === "chat-updated") {
-      // Algo que se mandó desde el widget o una sesión: se recarga la conversación que se está viendo.
-      if ((ev.from === "widget" || ev.from === "agent") && !S.chat.streaming && S.chat.conv && S.chat.conv.id === ev.convId) {
+      if (reloadsOpenChat(ev, S.chat)) {
         try { S.chat.conv = await api("GET", `/api/chat/${ev.convId}`); } catch { /* sin cambios */ }
         if (isChatShown()) rerenderChat();
       }
