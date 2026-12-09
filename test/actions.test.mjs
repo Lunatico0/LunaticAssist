@@ -1,7 +1,7 @@
 import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseActions, validateAction, applyInbox, applyPlan, applyPersonal, applyNotes, applyFollowups, ACTION_TYPES } from "../lib/actions.mjs";
+import { parseActions, validateAction, applyInbox, applyPlan, applyPersonal, applyNotes, applyFollowups, ACTION_TYPES, touchesData } from "../lib/actions.mjs";
 import { ACTIONS_HELP } from "../lib/chat.mjs";
 import { stripActionBlocks } from "../public/md.js";
 
@@ -68,6 +68,19 @@ const inbox = () => ({ version: 1, items: [
   { id: "b1", from: "Betsabe Amaguai", text: "Versión", status: "pendiente", source: "manual" },
   { id: "b2", from: "Betsabe Amaguai", text: "Lista TC", status: "respondido", source: "teams" },
 ] });
+
+test("touchesData: una acción del chat que cambió el inbox o el plan avisa a las otras pestañas", () => {
+  assert.equal(touchesData([{ type: "inbox.setStatus", ok: true }]), true);
+  assert.equal(touchesData([{ type: "plan.add", ok: true }]), true);
+  assert.equal(touchesData([{ type: "inbox.setStatus", ok: false }]), false, "falló: nada cambió");
+  assert.equal(touchesData([{ type: "note.add", ok: true }]), false, "las notas tienen su propio evento");
+  assert.equal(touchesData(undefined), false);
+});
+
+test("applyInbox marca cuándo cambió el estado (statusAt) para que Te necesitan sepa qué ya se resolvió", () => {
+  const r = applyInbox(inbox(), { type: "inbox.setStatus", id: "m1", status: "respondido" }, { now });
+  assert.equal(r.doc.items.find((i) => i.id === "m1").statusAt, now.toISOString());
+});
 
 test("applyInbox por id o por nombre, con resumen y deshacer", () => {
   const r = applyInbox(inbox(), { type: "inbox.setStatus", from: "juan", status: "respondido" });

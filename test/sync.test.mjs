@@ -32,6 +32,17 @@ test("buildCalendarDoc arma un documento válido y normaliza campos faltantes", 
   assert.equal(doc.syncedAt, now.toISOString());
 });
 
+test("buildCalendarDoc desambigua ids repetidos (ocurrencias de una serie) con la fecha de inicio", () => {
+  const ev = (start, end) => ({ id: "SERIE", subject: "Daily", start, end, isAllDay: false });
+  const doc = buildCalendarDoc({ events: [
+    ev("2026-11-18T12:00:00Z", "2026-11-18T12:15:00Z"),
+    ev("2026-11-19T12:00:00Z", "2026-11-19T12:15:00Z"),
+    ev("2026-11-19T12:00:00Z", "2026-11-19T12:15:00Z"),
+  ] }, now);
+  assert.equal(validateCalendar(doc).ok, true, validateCalendar(doc).errors.join("; "));
+  assert.deepEqual(doc.events.map((e) => e.id), ["SERIE", "SERIE@2026-11-19T12:00:00Z", "SERIE@2026-11-19T12:00:00Z#3"]);
+});
+
 test("buildCalendarDoc con fechas sin zona produce un documento inválido (y no se guarda)", () => {
   const doc = buildCalendarDoc({ events: [{ id: "x", subject: "y", start: "2026-11-18T15:30:00", end: "2026-11-18T16:00:00", isAllDay: false }] }, now);
   assert.equal(validateCalendar(doc).ok, false);

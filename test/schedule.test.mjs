@@ -129,6 +129,22 @@ test("Cerrar todo marca el día como cerrado", () => {
   assert.equal(closingDecision(at("2026-11-17T22:00:00Z"), S(), c), "none");
 });
 
+test("Cerrar por hoy de madrugada (antes de las 06:00) cierra el día anterior, no el nuevo", () => {
+  // Jueves 19/11 00:30 local: cuenta como cierre del miércoles 18.
+  const madrugada = at("2026-11-19T03:30:00Z");
+  const c = applyClosingAnswer({}, "close", madrugada);
+  assert.equal(c.date, "2026-11-18");
+  // Sigue cerrado esa madrugada.
+  assert.equal(assistantStatus(madrugada, S(), { closing: c }).reason, "cerrado-hoy");
+  // El jueves a las 09:00 amanece prendido.
+  assert.equal(assistantStatus(at("2026-11-19T12:00:00Z"), S(), { closing: c }).on, true);
+});
+
+test("Cerrar por hoy desde las 06:00 cierra ese mismo día", () => {
+  const c = applyClosingAnswer({}, "close", at("2026-11-19T09:00:00Z")); // 06:00
+  assert.equal(c.date, "2026-11-19");
+});
+
 test("Reabrir deshace el cierre de hoy y el asistente vuelve a estar activo", () => {
   const now = at("2026-11-19T13:30:00Z"); // 10:30
   const closed = { date: "2026-11-19", pending: false, closedForToday: true, snoozeUntil: null };

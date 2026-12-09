@@ -3,7 +3,7 @@ import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  EMPTY_NOTES, makeNote, updateNote, setNoteDone, removeNote, restoreNote, validateNotes, visibleNotes, noteAgeLabel, openNotesPrompt,
+  EMPTY_NOTES, makeNote, updateNote, setNoteDone, removeNote, restoreNote, validateNotes, visibleNotes, noteAgeLabel, openNotesPrompt, notesForPanel,
 } from "../lib/notes.mjs";
 
 // 23/11/2026 12:00 hora Argentina (UTC-3).
@@ -106,4 +106,19 @@ test("openNotesPrompt lista solo las abiertas con id y proyecto, compactas", () 
   assert.ok(p.split("\n").every((l) => l.length <= 240), "cada línea es corta");
   assert.equal(openNotesPrompt({ version: 1, notes: [notes[2]] }), "");
   assert.equal(openNotesPrompt(null), "");
+});
+
+test("notesForPanel separa abiertas (la más vieja primero) y hechas (la más reciente primero); tolera null", () => {
+  const mk = (id, createdAt, doneAt = null) => ({ id, text: id, project: null, createdAt, updatedAt: createdAt, doneAt });
+  const doc = { version: 1, notes: [
+    mk("o-nueva", "2026-11-20T12:00:00Z"),
+    mk("h-vieja", "2026-11-01T12:00:00Z", "2026-11-05T12:00:00Z"),
+    mk("o-vieja", "2026-11-02T12:00:00Z"),
+    mk("h-nueva", "2026-11-03T12:00:00Z", "2026-11-22T12:00:00Z"),
+  ] };
+  const r = notesForPanel(doc);
+  assert.deepEqual(r.open.map((n) => n.id), ["o-vieja", "o-nueva"]);
+  assert.deepEqual(r.done.map((n) => n.id), ["h-nueva", "h-vieja"]);
+  assert.deepEqual(notesForPanel(null), { open: [], done: [] });
+  assert.deepEqual(notesForPanel({ version: 1, notes: [] }), { open: [], done: [] });
 });

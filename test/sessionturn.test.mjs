@@ -240,3 +240,55 @@ test("coldTurnEstimate: con 3 o más turnos de reanudación liviana, el estimado
   assert.ok(e.maxUsd < 1, "no mezcla los fríos completos de antes");
   assert.ok(coldTurnEstimate([{ messages: [...msgs, ...light.slice(0, 2)] }]).maxUsd > 1, "con menos de 3 livianas sigue con los fríos de siempre");
 });
+
+// ---- despertares en vano (bug 08/12): turno que no corre deja nota; solo cuenta el que resumió ----
+import { wakeCounts, heldNote } from "../lib/sessionturn.mjs";
+
+test("wakeCounts: solo cuenta un turno de sesión automático que resumió (ok)", () => {
+  assert.equal(wakeCounts({ status: "ok" }), true);
+  assert.equal(wakeCounts({ status: "error" }), false, "un turno que falló no gasta despertar");
+  assert.equal(wakeCounts({ status: "busy" }), false);
+  assert.equal(wakeCounts({ status: "empty" }), false);
+  assert.equal(wakeCounts({ status: "ok", explicit: true }), false, "Procesar ahora es manual: no cuenta");
+});
+
+const P1 = [{ id: "a1", role: "agent", from: "velago-kiosk", project: "VelaGo", content: "Listo el fix del kiosko, sin commit.\nDetalle largo...", delivered: false }];
+
+test("heldNote: modo ahorro deja una nota corta con quién, qué y por qué no se resumió", () => {
+  const n = heldNote(P1, { action: "inbox", reason: "modo ahorro", weeklyPct: 99 }, { max: 75, now: new Date("2026-12-09T00:43:00Z") });
+  assert.equal(n.role, "notice");
+  assert.equal(n.from, "velago-kiosk");
+  assert.equal(n.ts, "2026-12-09T00:43:00.000Z");
+  assert.match(n.content, /velago-kiosk/);
+  assert.match(n.content, /Listo el fix del kiosko/);
+  assert.match(n.content, /semanal al 99 %/);
+  assert.match(n.content, /próximo mensaje/);
+  const lines = n.content.split("\n");
+  assert.ok(lines.length >= 1 && lines.length <= 3, `1 a 3 líneas, fueron ${lines.length}`);
+});
+
+test("heldNote: tope, conversación fría y fuera de horario explican su motivo", () => {
+  assert.match(heldNote(P1, { action: "cap", notify: true }, { max: 37 }).content, /tope de 37 despertares/);
+  assert.match(heldNote(P1, { action: "inbox", reason: "conversación fría" }, { max: 75 }).content, /fría/);
+  assert.match(heldNote(P1, { action: "inbox", reason: "cerrado por hoy" }, { max: 75 }).content, /cerrado por hoy/);
+});
+
+test("heldNote: sin nota si el turno corre, si arma su tarjeta (ask), en el server de test o sin pendientes", () => {
+  assert.equal(heldNote(P1, { action: "run" }, { max: 75 }), null);
+  assert.equal(heldNote(P1, { action: "ask", reason: "conversación fría: preguntar" }, { max: 75 }), null);
+  assert.equal(heldNote(P1, { action: "inbox", reason: "server de test" }, { max: 75 }), null);
+  assert.equal(heldNote([], { action: "inbox", reason: "modo ahorro" }, { max: 75 }), null);
+});
+
+test("heldNote: varias respuestas juntas nombran a todas y recortan el texto largo", () => {
+  const many = [...P1, { id: "a2", role: "agent", from: "velahair-0812", content: "x".repeat(900), delivered: false }];
+  const n = heldNote(many, { action: "inbox", reason: "modo ahorro", weeklyPct: 97 }, { max: 75 });
+  assert.match(n.content, /velago-kiosk, velahair-0812/);
+  assert.ok(n.content.length < 500, "nota corta");
+});
+
+test("conversationWarm: una nota local (role notice) no calienta la conversación", () => {
+  const now = new Date("2026-12-09T00:43:00Z");
+  const messages = [{ role: "user", ts: "2026-12-08T20:00:00Z" }, { role: "notice", ts: "2026-12-09T00:42:00Z" }];
+  assert.equal(conversationWarm({ now, liveHere: false, messages }), false);
+});

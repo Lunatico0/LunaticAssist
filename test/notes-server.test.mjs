@@ -36,3 +36,38 @@ test("GET /api/notes devuelve notes.json (vacío si no existe) y /lib/notes.mjs 
     server.kill();
   }
 });
+
+test("pantalla Notas: DELETE /api/notes/:id, editar y reabrir por POST /api/actions", { timeout: 30000 }, async () => {
+  const port = 4645;
+  const data = mkdtempSync(path.join(tmpdir(), "asis-notes-del-"));
+  const mk = (id, text, doneAt = null) => ({ id, text, project: "Kiosko", createdAt: "2026-11-02T12:00:00.000Z", updatedAt: "2026-11-02T12:00:00.000Z", doneAt });
+  writeFileSync(path.join(data, "notes.json"), JSON.stringify({ version: 1, notes: [mk("n-1", "Una"), mk("n-2", "Dos", "2026-11-03T12:00:00.000Z"), mk("n-3", "Tres")] }));
+  const server = spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
+    env: { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1" }, stdio: "ignore", windowsHide: true,
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const notes = async () => (await (await fetch(`${base}/api/notes`)).json()).notes;
+  const post = (action) => fetch(`${base}/api/actions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+  try {
+    for (let i = 0; i < 40; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* arranca */ } await new Promise((r) => setTimeout(r, 150)); }
+
+    let r = await fetch(`${base}/api/notes/n-1`, { method: "DELETE" });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).ok, true);
+    assert.deepEqual((await notes()).map((n) => n.id), ["n-2", "n-3"]);
+
+    r = await fetch(`${base}/api/notes/n-nada`, { method: "DELETE" });
+    assert.equal(r.status, 404);
+    assert.ok((await r.json()).error);
+
+    r = await post({ type: "note.update", id: "n-3", text: "Tres editada" });
+    assert.equal(r.status, 200);
+    assert.equal((await notes()).find((n) => n.id === "n-3").text, "Tres editada");
+
+    r = await post({ type: "note.done", id: "n-2", done: false });
+    assert.equal(r.status, 200);
+    assert.equal((await notes()).find((n) => n.id === "n-2").doneAt, null);
+  } finally {
+    server.kill();
+  }
+});

@@ -18,6 +18,7 @@ const PNG = Buffer.concat([bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
 const JPG = Buffer.concat([bytes(0xff, 0xd8, 0xff, 0xe0), Buffer.alloc(32)]);
 const GIF = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(32)]);
 const WEBP = Buffer.concat([Buffer.from("RIFF"), bytes(0x24, 0, 0, 0), Buffer.from("WEBP"), Buffer.alloc(32)]);
+const PDF = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(32)]);
 const conv = (id) => ({ id, title: `Conv ${id}`, createdAt: "2026-11-19T10:00:00.000Z", claudeSessionId: "11111111-1111-4111-8111-111111111111", claudeStarted: true, messages: [] });
 
 test("validateImage: acepta png, jpg, gif y webp por magic bytes", () => {
@@ -32,7 +33,7 @@ test("validateImage: rechaza lo que no es imagen aunque diga serlo (no mira el C
   for (const b of [
     Buffer.alloc(0),
     Buffer.from("hola, soy texto"),
-    Buffer.from("%PDF-1.7 ..."),
+    Buffer.from("%PDF sin guion"),
     Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
     Buffer.concat([Buffer.from("BM"), Buffer.alloc(32)]),
     Buffer.concat([Buffer.from("RIFF"), bytes(0x24, 0, 0, 0), Buffer.from("WAVE"), Buffer.alloc(8)]),
@@ -52,6 +53,55 @@ test("validateImage: máximo 10 MB por imagen", () => {
   assert.match(r.error, /10 MB/);
   const justo = Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES - PNG.length)]);
   assert.equal(att.validateImage(justo).ok, true);
+});
+
+test("validateAttachment: acepta PDF por magic bytes y deja los nombres viejos como alias", () => {
+  assert.deepEqual(att.validateAttachment(PDF), { ok: true, ext: "pdf", mime: "application/pdf", size: PDF.length });
+  assert.deepEqual(att.detectAttachmentType(PDF), { ext: "pdf", mime: "application/pdf" });
+  assert.equal(att.validateAttachment(PNG).ext, "png");
+  assert.equal(att.validateImage, att.validateAttachment);
+  assert.equal(att.detectImageType, att.detectAttachmentType);
+});
+
+test("validateAttachment: mensajes de error por vacío, tipo y tamaño (PDF y no PDF)", () => {
+  assert.deepEqual(att.validateAttachment(Buffer.alloc(0)), { ok: false, status: 400, error: "El adjunto está vacío." });
+  const tipo = att.validateAttachment(Buffer.from("hola, soy texto"));
+  assert.equal(tipo.status, 415);
+  assert.equal(tipo.error, "Solo se aceptan imágenes png, jpg, gif o webp, o PDF.");
+  const big = Buffer.concat([PDF, Buffer.alloc(att.MAX_ATTACH_BYTES - PDF.length + 1)]);
+  const r = att.validateAttachment(big);
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 413);
+  assert.equal(r.error, "El archivo pasa los 10 MB.");
+  assert.equal(att.validateAttachment(Buffer.concat([PDF, Buffer.alloc(att.MAX_ATTACH_BYTES - PDF.length)])).ok, true);
+  assert.equal(att.validateAttachment(Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES)])).status, 413);
+});
+
+test("PDF: resolveAttachment acepta .pdf, contentTypeFor lo sirve y saveAttachment lo guarda", async () => {
+  assert.equal(att.resolveAttachment(ROOT, "aaaaaaaa", "1763550000000-0a1b2c3d.pdf"), path.join(ROOT, "aaaaaaaa", "1763550000000-0a1b2c3d.pdf"));
+  assert.equal(att.resolveAttachment(ROOT, "aaaaaaaa", "1763550000000-0a1b2c3d.pdf.exe"), null);
+  assert.equal(att.contentTypeFor("1-a.pdf"), "application/pdf");
+  const a = await att.saveAttachment({ root: ROOT, convId: "pdfpdfpd", buf: PDF });
+  assert.match(a.name, /\.pdf$/);
+  assert.equal(a.mime, "application/pdf");
+  assert.ok(existsSync(a.path));
+  const r = await att.collectAttachments(ROOT, "pdfpdfpd", [a.name]);
+  assert.deepEqual(r.items, [{ name: a.name, path: a.path, mime: "application/pdf", size: PDF.length }]);
+  await assert.rejects(att.saveAttachment({ root: ROOT, convId: "pdfpdfpd", buf: Buffer.from("no soy pdf") }), (e) => e.status === 415);
+});
+
+test("collectAttachments: mensajes de máximo y de adjunto que no existe", async () => {
+  const six = await att.collectAttachments(ROOT, "dddddddd", Array(6).fill("1763550000000-ffffffff.png"));
+  assert.equal(six.error, "Máximo 5 adjuntos por mensaje.");
+  const no = await att.collectAttachments(ROOT, "dddddddd", ["1763550000000-ffffffff.png"]);
+  assert.equal(no.error, "No encontré uno de los adjuntos. Volvé a adjuntarlo.");
+});
+
+test("líneas para el modelo y para el alternativo: el PDF lleva su propio rótulo; el tipo sale del mime o de la extensión", () => {
+  const img = "C:\\ws\\a\\1-aaaaaaaa.png", pdf = "C:\\ws\\a\\2-bbbbbbbb.pdf", pdf2 = "C:\\ws\\a\\3-cccccccc.pdf";
+  const items = [{ path: img, mime: "image/png" }, { path: pdf, mime: "application/pdf" }, { path: pdf2 }];
+  assert.equal(att.modelAttachmentLines(items), `[Imagen adjunta: ${img}]\n[PDF adjunto: ${pdf}]\n[PDF adjunto: ${pdf2}]`);
+  assert.equal(att.altAttachmentLines(items), `[Imagen adjunta que este proveedor no puede ver: ${img}]\n[PDF adjunto que este proveedor no puede ver: ${pdf}]\n[PDF adjunto que este proveedor no puede ver: ${pdf2}]`);
 });
 
 test("resolveAttachment: solo nombres dentro de adjuntos/<conversación>, sin path traversal", () => {

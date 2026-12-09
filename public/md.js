@@ -1,41 +1,94 @@
 // Markdown básico para el chat: escapa todo el HTML y después arma títulos,
-// listas, tablas, bloques de código, citas (mensajes para mandar), negrita,
-// cursiva, código y links seguros.
+// listas, tablas, reglas, bloques de código, citas (mensajes para mandar), énfasis,
+// código y links seguros.
 // Módulo compartido: lo usa la UI y lo prueban los tests de node.
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 function inline(text) {
-  const codes = [];
-  let s = esc(text).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  // Lo que no tiene que tocar el énfasis (código, tags de links, URLs sueltas) se guarda en un
+  // placeholder y vuelve al final: un _ o un * dentro de una URL no la rompe.
+  const keep = [];
+  const hold = (html) => { keep.push(html); return `\u0000${keep.length - 1}\u0000`; };
+  let s = esc(String(text).replace(/\u0000/g, "")).replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
     // Deshace esc (lo que ya escapó el texto) para volver a escapar una sola vez en el href.
     const u = url.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
     if (!/^(https?:|mailto:)/i.test(u)) return label;
-    return `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    // Solo las etiquetas se protegen: el texto del link sigue pudiendo llevar énfasis.
+    return `${hold(`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">`)}${label}${hold("</a>")}`;
   });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<]+)/g, (m, pre, url) => `${pre}${hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`);
+  s = s.replace(/\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*/g, "<strong><em>$1</em></strong>");
+  s = s.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1<strong>$2</strong>");
   s = s.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
-  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<]+)/g, (m, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+  s = s.replace(/(^|[^\p{L}\p{N}_])_([^_\s](?:[^_]*[^_\s])?)_(?![\p{L}\p{N}_])/gu, "$1<em>$2</em>");
+  s = s.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "<del>$1</del>");
+  const back = (str) => str.replace(/\u0000(\d+)\u0000/g, (_, i) => back(keep[+i]));
+  return back(s);
 }
 
 // Cita (blockquote): líneas que empiezan con ">", con o sin espacio; ">" sola separa párrafos.
 const QUOTE = /^ {0,3}>/;
 const unquote = (line) => line.replace(/^ {0,3}> ?/, "");
 
-const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+// Cercas de código: ``` o ~~~ con hasta 3 espacios de sangría. Cierra solo la del mismo carácter.
+// codeBlocks, quoteBlocks y render usan estas dos funciones, así los índices de los botones coinciden.
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+function openFence(line) {
+  const m = FENCE.exec(line);
+  return m ? { ch: m[1][0], len: m[1].length, info: m[2].trim() } : null;
+}
+function closesFence(line, f) {
+  const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+  return Boolean(m) && m[1][0] === f.ch && m[1].length >= f.len;
+}
+/** Desde la línea de apertura i: { body, next } con el cuerpo y la línea siguiente a la cerca de cierre. */
+function readFence(lines, i, f) {
+  const body = [];
+  i++;
+  while (i < lines.length && !closesFence(lines[i], f)) body.push(lines[i++]);
+  return { body, next: i + 1 };
+}
 
-/** Texto exacto de cada bloque ``` (sin la cerca ni el lenguaje), en orden. Es lo que copia "Copiar". */
+// Fila de tabla: separa por | sin contar los \| ni el pipe inicial o final.
+function cells(line) {
+  const t = line.trim();
+  const out = [];
+  let cur = "";
+  for (let k = 0; k < t.length; k++) {
+    const c = t[k];
+    if (c === "\\" && t[k + 1] === "|") { cur += "|"; k++; }
+    else if (c === "|") { out.push(cur); cur = ""; }
+    else cur += c;
+  }
+  out.push(cur);
+  if (t.startsWith("|")) out.shift();
+  if (t.endsWith("|") && !t.endsWith("\\|")) out.pop();
+  return out.map((c) => c.trim());
+}
+
+// Separador de tabla: celdas de guiones con ":" opcional en los bordes, y al menos un "|".
+const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const isTableStart = (lines, i) => i + 1 < lines.length && lines[i].includes("|") && lines[i + 1].includes("|") && TABLE_SEP.test(lines[i + 1]);
+const alignOf = (c) => (/^:-+:$/.test(c) ? "center" : /^:-+$/.test(c) ? "left" : /^-+:$/.test(c) ? "right" : "");
+
+const HEADING = /^ {0,3}(#{1,6})\s+(.*)$/;
+const HR = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const LI = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const indentOf = (s) => /^\s*/.exec(s)[0].replace(/\t/g, "    ").length;
+
+/** Texto exacto de cada bloque de código (sin la cerca ni el lenguaje), en orden. Es lo que copia "Copiar". */
 export function codeBlocks(src) {
   const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^```/.test(lines[i])) continue;
-    const body = [];
-    i++;
-    while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
-    out.push(body.join("\n"));
+  for (let i = 0; i < lines.length;) {
+    const f = openFence(lines[i]);
+    if (!f) { i++; continue; }
+    const r = readFence(lines, i, f);
+    out.push(r.body.join("\n"));
+    i = r.next;
   }
   return out;
 }
@@ -48,11 +101,8 @@ export function quoteBlocks(src) {
   const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   for (let i = 0; i < lines.length; i++) {
-    if (/^```/.test(lines[i])) {
-      i++;
-      while (i < lines.length && !/^```/.test(lines[i])) i++;
-      continue;
-    }
+    const f = openFence(lines[i]);
+    if (f) { i = readFence(lines, i, f).next - 1; continue; }
     if (!QUOTE.test(lines[i])) continue;
     const body = [];
     while (i < lines.length && QUOTE.test(lines[i])) body.push(unquote(lines[i++]));
@@ -75,40 +125,92 @@ export function renderMarkdown(src) {
   return render(src, false);
 }
 
-// Lista con viñetas: los ítems más sangrados que el primero van como sublista del anterior.
-function bulletList(items, from, to) {
-  const base = items[from].ind;
-  let html = "<ul>", j = from;
-  while (j < to) {
+// ---------- listas: un solo parser para viñetas y numeradas, anidadas por sangría ----------
+
+function itemHtml(it) {
+  const parts = it.text.split("\n");
+  parts[0] = parts[0].replace(/^\[( |x|X)\]\s+/, (m, c) => (c === " " ? "☐ " : "☑ "));
+  return parts.map(inline).join("<br>");
+}
+
+// Una lista del mismo tipo desde `from`: los ítems más sangrados que el primero van como sublista del anterior.
+function oneList(items, from, to) {
+  const base = items[from].ind, ordered = items[from].ordered;
+  let html = "", j = from;
+  while (j < to && (j === from || items[j].ordered === ordered)) {
     let k = j + 1;
     while (k < to && items[k].ind > base) k++;
-    html += `<li>${inline(items[j].text)}${k > j + 1 ? bulletList(items, j + 1, k) : ""}</li>`;
+    html += `<li>${itemHtml(items[j])}${k > j + 1 ? listsHtml(items, j + 1, k) : ""}</li>`;
     j = k;
   }
-  return `${html}</ul>`;
+  const tag = ordered ? "ol" : "ul";
+  const start = ordered && items[from].num !== 1 ? ` start="${items[from].num}"` : "";
+  return { html: `<${tag}${start}>${html}</${tag}>`, next: j };
+}
+
+// Si el tipo cambia en el mismo nivel (viñeta después de número), empieza otra lista.
+function listsHtml(items, from, to) {
+  let html = "", j = from;
+  while (j < to) {
+    const r = oneList(items, j, to);
+    html += r.html;
+    j = r.next;
+  }
+  return html;
+}
+
+/** Desde la línea i (un ítem): { items, next }. Une líneas de continuación y deja pasar blancos entre ítems del mismo tipo. */
+function readList(lines, i) {
+  const items = [];
+  const isItem = (line) => LI.test(line) && !HR.test(line);
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isItem(line)) {
+      const m = LI.exec(line);
+      const ordered = /\d/.test(m[2]);
+      items.push({ ind: indentOf(m[1]), ordered, num: ordered ? parseInt(m[2], 10) : 0, text: m[3] });
+      i++;
+      continue;
+    }
+    if (!line.trim()) {
+      let j = i;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j < lines.length && isItem(lines[j])) {
+        const m = LI.exec(lines[j]);
+        const ind = indentOf(m[1]), ordered = /\d/.test(m[2]);
+        if (items.some((it) => it.ind === ind && it.ordered === ordered)) { i = j; continue; }
+      }
+      break;
+    }
+    const last = items[items.length - 1];
+    if (last && indentOf(line) > last.ind && !openFence(line)) { last.text += `\n${line.trim()}`; i++; continue; }
+    break;
+  }
+  return { items, next: i };
 }
 
 // Bloque ```markdown (o md): se copia con formato para Teams, como una cita.
-const RICH_FENCE = /^```\s*(markdown|md)\s*$/i;
+const RICH_INFO = /^(markdown|md)$/i;
 
 // plain: sin botones ni clases (el contenido de una cita y el HTML que se copia).
 function render(src, plain) {
   const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let i = 0, nBlock = 0, nQuote = 0;
+  // Líneas que cortan un párrafo.
+  const startsBlock = (k) => openFence(lines[k]) || HEADING.test(lines[k]) || HR.test(lines[k]) || LI.test(lines[k]) || QUOTE.test(lines[k]) || isTableStart(lines, k);
   while (i < lines.length) {
     const line = lines[i];
-    if (/^```/.test(line)) {
-      const rich = RICH_FENCE.test(line);
-      const body = [];
-      i++;
-      while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
-      i++;
-      if (plain) { out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`); continue; }
+    const f = openFence(line);
+    if (f) {
+      const rich = RICH_INFO.test(f.info);
+      const r = readFence(lines, i, f);
+      i = r.next;
+      if (plain) { out.push(`<pre><code>${esc(r.body.join("\n"))}</code></pre>`); continue; }
       const button = rich
         ? `<button type="button" class="copy-code" data-copy-code="${nBlock}" data-rich="1" aria-label="Copiar el bloque ${nBlock + 1} para pegarlo en Teams con formato">Copiar para Teams</button>`
         : `<button type="button" class="copy-code" data-copy-code="${nBlock}" aria-label="Copiar el bloque ${nBlock + 1}">Copiar</button>`;
-      out.push(`<div class="code-wrap">${button}<pre><code>${esc(body.join("\n"))}</code></pre></div>`);
+      out.push(`<div class="code-wrap">${button}<pre><code>${esc(r.body.join("\n"))}</code></pre></div>`);
       nBlock++;
       continue;
     }
@@ -121,35 +223,37 @@ function render(src, plain) {
       nQuote++;
       continue;
     }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (h) { const lv = Math.min(h[1].length + 1, 4); out.push(`<h${lv}>${inline(h[2])}</h${lv}>`); i++; continue; }
-    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+    const h = HEADING.exec(line);
+    if (h) {
+      const lv = Math.min(h[1].length + 1, 4);
+      out.push(`<h${lv}>${inline(h[2].replace(/\s+#+\s*$/, "").trim())}</h${lv}>`);
+      i++;
+      continue;
+    }
+    if (HR.test(line)) { out.push("<hr>"); i++; continue; }
+    if (isTableStart(lines, i)) {
       const head = cells(line);
+      const aligns = cells(lines[i + 1]).map(alignOf);
+      const attr = (k) => (aligns[k] ? ` align="${aligns[k]}"` : "");
       i += 2;
       const rows = [];
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
-      out.push(`<table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      // Sangría = anidado (los sub-bullets del Logging off salen como lista dentro del ítem).
-      const items = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        const m = /^(\s*)[-*]\s+(.*)$/.exec(lines[i++]);
-        items.push({ ind: m[1].replace(/\t/g, "    ").length, text: m[2] });
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|") && !QUOTE.test(lines[i])) {
+        const r = cells(lines[i++]);
+        while (r.length < head.length) r.push("");
+        rows.push(r);
       }
-      out.push(bulletList(items, 0, items.length));
+      out.push(`<table><thead><tr>${head.map((c, k) => `<th${attr(k)}>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, k) => `<td${attr(k)}>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
       continue;
     }
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*\d+[.)]\s+/, ""));
-      out.push(`<ol>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</ol>`);
+    if (LI.test(line)) {
+      const r = readList(lines, i);
+      i = r.next;
+      out.push(listsHtml(r.items, 0, r.items.length));
       continue;
     }
     if (!line.trim()) { i++; continue; }
     const para = [];
-    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*]\s+|\s*\d+[.)]\s+|\s*\|| {0,3}>)/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !startsBlock(i)) para.push(lines[i++]);
     if (!para.length) para.push(lines[i++]);
     out.push(`<p>${para.map(inline).join("<br>")}</p>`);
   }
