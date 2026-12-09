@@ -66,6 +66,17 @@ test("buildQueue: junta cola, para responder y novedades, la más vieja primero"
   assert.equal(q.quote, null, "sin título y con texto corto, el texto ya es el título");
 });
 
+test("buildQueue: la novedad de alguien ya resuelto por el chat (inbox respondido/decidido/descartado) sale sola", () => {
+  const nov = (id, sender, at) => ({ id, source: "teams", sender, at, text: "che", seen: false, important: true });
+  const inbox = [{ id: "i1", from: "Juan Pérez", text: "che", status: "respondido", statusAt: "2026-11-17T15:00:00Z" }];
+  const cards = H.buildQueue({ inbox, novedades: [nov("n1", "Juan Perez", "2026-11-17T14:00:00Z"), nov("n2", "Juan Perez", "2026-11-17T16:00:00Z"), nov("n3", "Sofía Ruiz", "2026-11-17T14:00:00Z")] });
+  // n1 llegó antes de resolverlo: sale. n2 es posterior: queda. n3 es de otra persona: queda.
+  assert.deepEqual(cards.map((c) => c.ref), ["n3", "n2"]);
+  // Sin statusAt (o pendiente) no se oculta nada.
+  const viejo = H.buildQueue({ inbox: [{ ...inbox[0], statusAt: undefined }], novedades: [nov("n1", "Juan Perez", "2026-11-17T14:00:00Z")] });
+  assert.equal(viejo.length, 1);
+});
+
 test("buildQueue: ítem frío lleva la respuesta como cita y el estimado como nota", () => {
   const [c] = H.buildQueue({ queue: [QITEM({ kind: "cold", title: "Respuesta de acme-api", detail: "Deploy andando.", text: "Llegó con la conversación fría.", estimateUsd: 3.5 })] });
   assert.equal(c.kind, "cold");
@@ -325,4 +336,21 @@ test("isFocusEvent: el bloque personal con focus: true o el evento de Outlook co
   assert.equal(H.isFocusEvent({ subject: "Foco del sprint" }), false);
   assert.equal(H.isFocusEvent({ subject: "UX Meet" }), false);
   assert.equal(H.isFocusEvent(null), false);
+});
+
+test("repairOffer: Reparar y reintentar solo en el último error de Claude con un mensaje tuyo antes", () => {
+  const u = { id: "u1", role: "user", content: "hacé el informe" };
+  const err = { id: "a1", role: "assistant", status: "error", provider: "claude", errorKind: "stuck", error: "trabada" };
+  assert.equal(H.repairOffer(err, [u, err]), true);
+  assert.equal(H.repairOffer({ ...err, errorKind: undefined }, [u, { ...err, errorKind: undefined }]), true, "cualquier error de Claude");
+  const ok = { id: "a2", role: "assistant", status: "ok", provider: "claude" };
+  assert.equal(H.repairOffer(err, [u, err, { id: "u2", role: "user", content: "otra" }, ok]), false, "ya hubo otra respuesta después");
+  const wake = { id: "w1", role: "assistant", status: "ok", wake: true };
+  assert.equal(H.repairOffer(err, [u, err, wake]), true, "un aviso de sesión después no lo esconde");
+  assert.equal(H.repairOffer(ok, [u, ok]), false, "sin error, no");
+  assert.equal(H.repairOffer({ ...err, status: "limit" }, [u, { ...err, status: "limit" }]), false, "sin uso no se arregla reparando");
+  const alt = { ...err, provider: "openai" };
+  assert.equal(H.repairOffer(alt, [u, alt]), false, "el alternativo no tiene sesión que reparar");
+  assert.equal(H.repairOffer(err, [err]), false, "sin mensaje tuyo no hay qué reintentar");
+  assert.equal(H.repairOffer(err, [{ id: "u0", role: "user", content: "" }, err]), false, "un mensaje vacío (solo adjuntos) tampoco");
 });

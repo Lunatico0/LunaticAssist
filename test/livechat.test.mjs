@@ -234,6 +234,81 @@ test("LiveChat.restartLater: sin ningún turno completo en esa sesión reinicia 
   }
 });
 
+test("LiveChat: un vivo nuevo que muere con 'already in use' reinicia con --resume", async () => {
+  const { LiveChat } = await import("../lib/livechat.mjs");
+  const { mock } = await import("node:test");
+  const env = { ...process.env };
+  process.env.ASISTENTE_NO_DESKTOP = "1";
+  process.env.ASISTENTE_FAKE_CLAUDE = process.execPath;
+  const sp = await fakeSpawn();
+  const argsSeen = [];
+  const lc = new LiveChat({ cwd: process.cwd(), sessionOnDisk: () => false, spawnFn: (bin, args, opts) => { argsSeen.push(args); return sp.fn(bin, args, opts); } });
+  const at = (a, f) => (a.includes(f) ? a[a.indexOf(f) + 1] : null);
+  try {
+    lc.start({ convId: CONV, sessionId: "s3", resume: false, systemPrompt: "ROL" });
+    const c = sp.spawned[0];
+    c.stderr.write("Error: Session ID s3 is already in use.\n");
+    await new Promise((r) => setImmediate(r));
+    c.exitCode = 1;
+    c.emit("close", 1);
+    assert.equal(lc.sessionExists, true, "la sesión ya existe: el próximo arranque la retoma");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    lc.stopping = false;
+    lc.restartLater();
+    mock.timers.tick(10 * 60000);
+    assert.equal(at(argsSeen.at(-1), "--resume"), "s3");
+    assert.equal(at(argsSeen.at(-1), "--session-id"), null);
+  } finally {
+    mock.timers.reset();
+    lc.child = null;
+    for (const k of ["ASISTENTE_NO_DESKTOP", "ASISTENTE_FAKE_CLAUDE"]) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
+  }
+});
+
+test("LiveChat: un vivo nuevo que muere antes de su primer result pero dejó la sesión en disco reinicia con --resume", async () => {
+  const { LiveChat } = await import("../lib/livechat.mjs");
+  const env = { ...process.env };
+  process.env.ASISTENTE_NO_DESKTOP = "1";
+  process.env.ASISTENTE_FAKE_CLAUDE = process.execPath;
+  const sp = await fakeSpawn();
+  const lc = new LiveChat({ cwd: process.cwd(), sessionOnDisk: (id) => id === "s4", spawnFn: sp.fn });
+  try {
+    lc.start({ convId: CONV, sessionId: "s4", resume: false, systemPrompt: "ROL" });
+    sp.spawned[0].exitCode = 1;
+    sp.spawned[0].emit("close", 1);
+    assert.equal(lc.sessionExists, true);
+  } finally {
+    lc.child = null;
+    for (const k of ["ASISTENTE_NO_DESKTOP", "ASISTENTE_FAKE_CLAUDE"]) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
+  }
+});
+
+test("LiveChat.run: el turno que se pasa de tiempo vuelve como timedOut, no como cancelado", async () => {
+  const { LiveChat } = await import("../lib/livechat.mjs");
+  const { mock } = await import("node:test");
+  const env = { ...process.env };
+  process.env.ASISTENTE_NO_DESKTOP = "1";
+  process.env.ASISTENTE_FAKE_CLAUDE = process.execPath;
+  const sp = await fakeSpawn();
+  const lc = new LiveChat({ cwd: process.cwd(), sessionOnDisk: () => false, spawnFn: sp.fn });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    lc.start({ convId: CONV, sessionId: "s5", resume: true, systemPrompt: "ROL" });
+    const c = sp.spawned[0];
+    const run = lc.run({ prompt: "hola", timeoutMs: 1000 });
+    c.killed = true; // killTree no lanza taskkill sobre el proceso falso
+    mock.timers.tick(1000);
+    c.emit("close", 1);
+    const res = await run.promise;
+    assert.equal(res.timedOut, true);
+    assert.equal(res.cancelled, false);
+  } finally {
+    mock.timers.reset();
+    lc.child = null;
+    for (const k of ["ASISTENTE_NO_DESKTOP", "ASISTENTE_FAKE_CLAUDE"]) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
+  }
+});
+
 test("applyWakeCost: el costo de un despertar suma al total de la conversación", async () => {
   const { applyWakeCost } = await import("../lib/livechat.mjs");
   const c = { claudeCostTotal: 11.61 };
@@ -259,4 +334,15 @@ test("buildLiveArgs: contexto liviano, sin CLAUDE.md, rules ni hooks", () => {
   const s = JSON.parse(a[a.indexOf("--settings") + 1]);
   assert.equal(s.disableAllHooks, true);
   assert.ok(s.claudeMdExcludes.includes("**/CLAUDE.md"));
+});
+
+// ---- despertares en vano (bug 08/12): un despertar del vivo sin respuesta no gasta del tope ----
+import { liveWakeCounts } from "../lib/livechat.mjs";
+
+test("liveWakeCounts: cuenta solo el despertar del vivo que dejó texto y no falló", () => {
+  assert.equal(liveWakeCounts({ ok: true, content: "Resumen" }), true);
+  assert.equal(liveWakeCounts({ ok: undefined, content: "Resumen" }), true);
+  assert.equal(liveWakeCounts({ ok: false, content: "Resumen" }), false);
+  assert.equal(liveWakeCounts({ ok: true, content: "" }), false);
+  assert.equal(liveWakeCounts({ ok: true, content: "   " }), false);
 });

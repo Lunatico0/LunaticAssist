@@ -8,6 +8,7 @@ import { usageView, usageSummary, savingState, savingText, staleText } from "/li
 import { MODEL_JOBS, RECOMMENDED_MODELS, modelFor } from "/lib/models.mjs";
 import * as H from "/hoy.js";
 import { paletteItems } from "/palette.js";
+import { createActivityMarker } from "/deckread.js";
 import * as V from "/vista.js";
 import { mountProviders, fallbackNotice as fallbackText, claudeLimitUntil } from "/providers-ui.js";
 // Import tolerante: con un server viejo (sin /lib/notes.mjs) la app sigue andando, solo sin el bloque de mejoras.
@@ -195,6 +196,16 @@ document.addEventListener("pointermove", (e) => {
   p.style.setProperty("--mx", e.clientX - r.left + "px"); p.style.setProperty("--my", e.clientY - r.top + "px");
 });
 
+// ---------- deck: cualquier interacción con la UI marca "leído" ----------
+// El contador de sin leer de LunaticDeck vuelve a 0 cuando tocás la UI (foco, scroll, clic, tecla).
+// El marcador limita el aviso a uno cada 3 s (flanco de subida); solo cuenta con la ventana visible.
+{
+  const marker = createActivityMarker({ post: () => fetch("/api/deck/read", { method: "POST" }).catch(() => {}) });
+  const activity = () => { if (document.visibilityState === "visible") marker.activity(); };
+  window.addEventListener("focus", activity);
+  for (const type of ["pointerdown", "keydown", "wheel", "scroll"]) document.addEventListener(type, activity, { capture: true, passive: true });
+}
+
 // ---------- tema ----------
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
@@ -208,10 +219,11 @@ const TABS = [
   { to: "hoy", label: "Hoy", count: () => queueSplit().now.length },
   { to: "sesiones", label: "Sesiones" },
   { to: "vista", label: "Vista" },
+  { to: "notas", label: "Notas", count: () => (NOTES && S.notes ? NOTES.notesForPanel(S.notes).open.length : 0) },
   { to: "calendario", label: "Calendario" },
 ];
 // Título de la pestaña del navegador por ruta.
-const TITLES = { hoy: "Hoy", sesiones: "Sesiones", agentes: "Sesiones", vista: "Vista", calendario: "Calendario", ajustes: "Ajustes" };
+const TITLES = { hoy: "Hoy", sesiones: "Sesiones", agentes: "Sesiones", vista: "Vista", notas: "Notas", calendario: "Calendario", ajustes: "Ajustes" };
 const isWide = () => H.layoutFor(window.innerWidth) === "wide";
 let popOpen = null; // popover abierto de la barra: "meet", "usage" o null
 
@@ -728,7 +740,7 @@ function notesHtml() {
   const list = NOTES.visibleNotes(S.notes);
   if (!list.length) return "";
   const pending = list.filter((n) => !n.doneAt).length;
-  return `<section class="col notes-col" aria-labelledby="h-day-mej"><div class="row"><p class="eyebrow grow" id="h-day-mej">Mejoras para proponer</p><span class="count" aria-label="${pending} ${pending === 1 ? "nota" : "notas"}">${pending}</span></div>${list.map((n) => {
+  return `<section class="col notes-col" aria-labelledby="h-day-mej"><div class="row"><p class="eyebrow grow" id="h-day-mej">Mejoras para proponer</p><a class="more" href="#/notas">Ver todas</a><span class="count" aria-label="${pending} ${pending === 1 ? "nota" : "notas"}">${pending}</span></div>${list.map((n) => {
     const live = !n.doneAt, long = H.isLongNote(n.text), open = live && S.hoy.noteFull.has(n.id), tid = `note-t-${esc(n.id)}`;
     // Toda nota abierta (no hecha) abre sus acciones con el botón, aunque sea corta; el corte a 2 líneas es solo de las largas cerradas.
     const more = live ? `<button type="button" class="more" data-note-full="${esc(n.id)}" aria-expanded="${open}" aria-controls="${tid}">${open ? "Menos" : "Ver más"}</button>` : "";
@@ -801,6 +813,95 @@ function noteDone(id) {
       toast("Marcada como hecha", "success", palUndo(res.undoId, palAfterNote));
     } catch (err) { toast((err && err.message) || "No pude marcarla como hecha", "danger"); }
   })();
+}
+// ----- pantalla Notas: todas las notas de mejora, abiertas y hechas -----
+/** HTML de la pantalla Notas: abiertas (la más vieja primero) y hechas (la más reciente primero). */
+function notasHtml() {
+  const head = `<div class="phead"><h1 class="ptitle" id="notas-t" tabindex="-1">Notas de mejora</h1></div>`;
+  if (!NOTES || !S.notes) return `${head}<p class="sm muted notas-empty">No pude cargar las notas. Probá de nuevo en un rato.</p>`;
+  const { open, done } = NOTES.notesForPanel(S.notes);
+  const row = (n, isDone) => {
+    const id = esc(n.id);
+    const label = isDone ? `Hecha el ${T.shortDate(T.localDateKey(new Date(n.doneAt)))}` : NOTES.noteAgeLabel(n);
+    const first = isDone
+      ? btn("Reabrir", { variant: "ghost", size: "sm", icon: "refresh", attrs: `data-nota-reopen="${id}"` })
+      : btn("Hecha", { variant: "ghost", size: "sm", icon: "check", attrs: `data-nota-done="${id}"` });
+    return `<div class="note nota-row"${isDone ? " data-done" : ""}><span class="sm note-text">${esc(n.text)}</span><div class="note-meta">${n.project ? chip("brand", n.project) : ""}<span class="xs muted grow">${esc(label)}</span></div><div class="row note-acts">${first}${btn("Editar", { variant: "ghost", size: "sm", attrs: `data-nota-edit="${id}"` })}${btn("Borrar", { variant: "ghost", size: "sm", icon: "trash", attrs: `data-nota-del="${id}"` })}</div></div>`;
+  };
+  const sec = (hid, title, list, isDone, emptyText) => `<section class="col notas-sec" aria-labelledby="${hid}"><div class="row"><p class="eyebrow grow" id="${hid}">${title}</p><span class="count" aria-label="${list.length} ${list.length === 1 ? "nota" : "notas"}">${list.length}</span></div>${list.length ? list.map((n) => row(n, isDone)).join("") : `<p class="sm muted notas-empty">${emptyText}</p>`}</section>`;
+  return `${head}${sec("h-nota-ab", "Abiertas", open, false, "No hay notas abiertas.")}${sec("h-nota-ha", "Hechas", done, true, "Todavía no hay notas hechas.")}`;
+}
+function renderNotas(main) {
+  main.innerHTML = `<div class="lg-glass panel notas-body" id="notas-root" data-level="1" aria-labelledby="notas-t">${notasHtml()}</div>`;
+  main.onclick = notasClick;
+}
+/** Repinta la pantalla Notas en su lugar (no la arma de cero: el scroll queda). */
+function paintNotas() {
+  const root = $("#notas-root");
+  if (root) root.innerHTML = notasHtml();
+}
+const notasAfter = async () => { await loadNotes(); paintNotas(); renderTopbar(); };
+function notasClick(e) {
+  const d = e.target.closest("[data-nota-done]");
+  if (d) return notaDone(d.dataset.notaDone, true);
+  const r = e.target.closest("[data-nota-reopen]");
+  if (r) return notaDone(r.dataset.notaReopen, false);
+  const ed = e.target.closest("[data-nota-edit]");
+  if (ed) return notaEdit(ed.dataset.notaEdit);
+  const del = e.target.closest("[data-nota-del]");
+  if (del) return notaDelete(del.dataset.notaDel);
+}
+/** Hecha o Reabrir desde la pantalla Notas: mismo camino que la paleta, con Deshacer. */
+function notaDone(id, done) {
+  return (async () => {
+    try {
+      const res = await api("POST", "/api/actions", { action: { type: "note.done", id, done } });
+      await notasAfter();
+      toast(done ? "Marcada como hecha" : "Nota reabierta", "success", palUndo(res.undoId, notasAfter));
+    } catch (err) { toast((err && err.message) || "No pude cambiar la nota", "danger"); }
+  })();
+}
+/** Editar el texto de una nota en un diálogo; guardar manda note.update con Deshacer. */
+function notaEdit(id) {
+  const n = S.notes && S.notes.notes.find((x) => x.id === id);
+  if (!n) return;
+  const d = openDialog({
+    title: "Editar nota", icon: "list",
+    body: `<div class="lg-field"><label class="lg-field-label" for="nota-text">Texto de la nota</label><textarea id="nota-text" class="lg-input lg-textarea" rows="4" maxlength="${NOTES ? NOTES.NOTE_TEXT_MAX : 1000}">${esc(n.text)}</textarea><p class="xs nota-err" id="nota-err" role="alert"></p></div>`,
+    actions: `${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Guardar", { variant: "glass", solid: true, icon: "check", attrs: "data-yes" })}`,
+  });
+  const ta = $("#nota-text", d.el);
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
+  $("[data-close]", d.el).addEventListener("click", d.close);
+  $("[data-yes]", d.el).addEventListener("click", async () => {
+    const text = ta.value.trim();
+    if (!text) { $("#nota-err", d.el).textContent = "La nota necesita texto."; ta.focus(); return; }
+    try {
+      const res = await api("POST", "/api/actions", { action: { type: "note.update", id, text } });
+      d.close();
+      await notasAfter();
+      toast("Nota editada", "success", palUndo(res.undoId, notasAfter));
+    } catch (err) { $("#nota-err", d.el).textContent = (err && err.message) || "No pude guardar la nota."; }
+  });
+}
+/** Borrar una nota: confirma y borra para siempre (el server no la puede restaurar). */
+function notaDelete(id) {
+  const n = S.notes && S.notes.notes.find((x) => x.id === id);
+  if (!n) return;
+  const d = openDialog({
+    title: "¿Borrar esta nota?", icon: "trash",
+    description: `"${esc(n.text)}" se borra y no se puede deshacer.`,
+    actions: `${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Borrar", { variant: "danger", solid: true, icon: "trash", attrs: "data-yes" })}`,
+  });
+  $("[data-close]", d.el).addEventListener("click", d.close);
+  $("[data-yes]", d.el).addEventListener("click", async () => {
+    try {
+      await api("DELETE", `/api/notes/${encodeURIComponent(id)}`);
+      d.close();
+      await notasAfter();
+      toast("Nota borrada");
+    } catch (err) { d.close(); toast((err && err.message) || "No pude borrar la nota", "danger"); }
+  });
 }
 /** Abre o cierra el panel de Mi día (pantalla angosta). */
 function toggleDay(open) {
@@ -1794,12 +1895,12 @@ async function renderChat(host) {
     <div class="live" id="live" role="status">${liveHtml()}</div>
     <div class="msgs-wrap"><div class="msgs" id="msgs" aria-live="polite" data-conv-id="${esc(conv.id)}" data-count="${conv.messages.length}">${conv.messages.length ? conv.messages.map(msgHtml).join("") : chatEmpty()}</div>
       <button type="button" class="jump-last" id="jump-last" aria-label="Ir a lo último" hidden>${icon("chevron-down", 16)}<span>Ir a lo último</span><span class="jump-count"></span></button></div>
-    <div class="att-tray" id="att-tray" role="list" aria-label="Imágenes para mandar"${S.chat.att.length ? "" : " hidden"}>${trayHtml()}</div>
+    <div class="att-tray" id="att-tray" role="list" aria-label="Adjuntos para mandar"${S.chat.att.length ? "" : " hidden"}>${trayHtml()}</div>
     <div class="chat-foot">
       <div class="chat-chips" role="group" aria-label="Pedidos rápidos">${chips}</div>
       <form class="composer" id="composer"><label class="sr-only" for="ta">Mensaje para el asistente</label>
         <input type="file" id="att-input" accept="${ATT_TYPES.join(",")}" multiple hidden>
-        ${btn("Adjuntar imagen", { variant: "ghost", icon: "clip", iconOnly: true, attrs: `data-attach${S.chat.streaming ? " disabled" : ""}` })}
+        ${btn("Adjuntar imagen o PDF", { variant: "ghost", icon: "clip", iconOnly: true, attrs: `data-attach${S.chat.streaming ? " disabled" : ""}` })}
         <div class="ta-wrap"><div class="ghost" aria-hidden="true"><span class="ghost-typed"></span><span class="ghost-rest"></span></div>
         <textarea id="ta" rows="1" aria-describedby="ta-hint" placeholder="${sugs.length ? "" : "Escribile al asistente"}" ${S.chat.streaming ? "disabled" : ""}></textarea></div>
         ${S.chat.streaming ? btn("Detener", { variant: "danger", icon: "stop", attrs: "data-stop" }) : `<button type="submit" class="lg-btn lg-btn-${H.emphasis(Boolean(draft.trim())).send}" data-icon-only="true" data-send aria-haspopup="menu" aria-expanded="false" aria-controls="send-menu" aria-label="Enviar" title="Enviar. Clic derecho, Shift+F10 o mantener apretado: Pensar más (Opus)">${icon("send")}</button>
@@ -1887,13 +1988,17 @@ async function renderChat(host) {
   }
   if (S.chat.pending) { const t = S.chat.pending; S.chat.pending = null; sendMsg(t); }
 }
-// ----- imágenes en el chat (v6) -----
+// ----- adjuntos en el chat -----
 // El server vuelve a validar todo (magic bytes, tamaño, cantidad): acá es para avisar rápido.
-const ATT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const ATT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"];
 const ATT_MAX_BYTES = 10 * 1024 * 1024, ATT_MAX = 5;
 const attUrl = (convId, name) => `/api/chat/${encodeURIComponent(convId)}/attachments/${encodeURIComponent(name)}`;
 function trayHtml() {
-  return S.chat.att.map((a, i) => `<div class="att-thumb" role="listitem"><img src="${a.url}" alt="${esc(a.file.name || "Imagen")}">${btn(`Quitar ${a.file.name || "imagen"}`, { variant: "glass", size: "sm", icon: "x", iconOnly: true, attrs: `data-att-remove="${i}"` })}</div>`).join("");
+  return S.chat.att.map((a, i) => {
+    const quitar = btn(`Quitar ${a.file.name || "adjunto"}`, { variant: "glass", size: "sm", icon: "x", iconOnly: true, attrs: `data-att-remove="${i}"` });
+    if (a.file.type === "application/pdf") return `<div class="att-file" role="listitem">${icon("clip")}<span class="att-file-name">${esc(a.file.name || "PDF")}</span>${quitar}</div>`;
+    return `<div class="att-thumb" role="listitem"><img src="${a.url}" alt="${esc(a.file.name || "Imagen")}">${quitar}</div>`;
+  }).join("");
 }
 function paintTray() {
   const tray = $("#att-tray");
@@ -1904,10 +2009,10 @@ function paintTray() {
 function addAttachments(list) {
   const errs = [];
   for (const f of list) {
-    const label = f.name || "La imagen";
-    if (!ATT_TYPES.includes(f.type)) { errs.push(`${label}: solo png, jpg, gif o webp.`); continue; }
+    const label = f.name || "El adjunto";
+    if (!ATT_TYPES.includes(f.type)) { errs.push(`${label}: solo imágenes png, jpg, gif o webp, o PDF.`); continue; }
     if (f.size > ATT_MAX_BYTES) { errs.push(`${label}: pasa los 10 MB.`); continue; }
-    if (S.chat.att.length >= ATT_MAX) { errs.push(`Máximo ${ATT_MAX} imágenes por mensaje.`); break; }
+    if (S.chat.att.length >= ATT_MAX) { errs.push(`Máximo ${ATT_MAX} adjuntos por mensaje.`); break; }
     S.chat.att.push({ file: f, url: URL.createObjectURL(f) });
   }
   if (errs.length) toast(errs.join(" "), "danger");
@@ -1998,6 +2103,7 @@ function msgAttachments(m) {
   if (!m.attachments || !m.attachments.length || !S.chat.conv) return "";
   return `<div class="msg-atts">${m.attachments.map((a, i) => {
     const url = attUrl(S.chat.conv.id, a.name);
+    if (a.mime === "application/pdf" || /\.pdf$/i.test(String(a.name || ""))) return `<a class="msg-att msg-att-file" href="${url}" target="_blank" rel="noopener" title="Abrir el PDF en otra pestaña">${icon("clip")}<span>PDF adjunto ${i + 1}</span></a>`;
     return `<a class="msg-att" href="${url}" target="_blank" rel="noopener" title="Abrir la imagen en otra pestaña"><img src="${url}" alt="Imagen adjunta ${i + 1}" loading="lazy"></a>`;
   }).join("")}</div>`;
 }
@@ -2055,11 +2161,14 @@ function actionChips(m) {
     return `<span class="act">${chip(tone, txt, { icon: !a.ok ? "alert" : a.undone ? "refresh" : "check" })}${undo}</span>`;
   }).join("")}</div>`;
 }
-function msgHtml(m) {
+// msgHtml va por messages.map: el tercer argumento es la lista (para saber si es la última respuesta).
+function msgHtml(m, _i, list = []) {
+  // Nota local (heldNote): llegó una respuesta y el turno no corrió (modo ahorro, fría, tope); no pasó por Claude.
+  if (m.role === "notice") return `<div class="msg" data-role="notice" data-id="${esc(m.id)}"><div class="bubble md">${renderMarkdown(m.content)}</div><div class="meta">${esc(relTime(m.ts))} · nota sin Claude, no gastó uso</div></div>`;
   if (m.role === "agent") return `<div class="msg" data-role="agent" data-id="${esc(m.id)}"><div class="agent-head">${icon("agents", 16)}<span>Respuesta de <strong class="mono">${esc(m.from)}</strong>${m.project ? ` · ${esc(m.project)}` : ""}</span></div><div class="bubble md">${renderMarkdown(m.content)}</div><div class="meta">${esc(relTime(m.ts))} · ${m.source === "transcript" ? "rescatada de los transcripts" : m.source === "vivo" ? "llegó por SendMessage al proceso vivo" : "llegó al inbox"}${m.source === "vivo" ? " · el asistente la procesó solo" : m.delivered ? " · el asistente ya la vio" : " · el asistente la ve en tu próximo mensaje"}</div></div>`;
   if (m.role === "user") return `<div class="msg" data-role="user">${msgAttachments(m)}${m.content ? `<div class="bubble">${esc(m.content)}</div>` : ""}<div class="meta">${esc(relTime(m.ts))}</div></div>`;
   const alert = m.status === "error" || m.status === "limit"
-    ? `<div class="lg-alert" data-tone="${m.status === "limit" ? "warning" : "danger"}" role="alert"><span class="lg-alert-icon">${icon("alert")}</span><div class="lg-alert-body"><p class="lg-alert-title">${m.status === "limit" ? "Claude se quedó sin uso" : "No pude responder"}</p><p class="lg-alert-text">${esc(m.error || "")}${m.status === "limit" && m.resetsAt ? ` Vuelve ${esc(relTime(m.resetsAt))}.` : ""}${m.status === "limit" ? " Podés pasar al proveedor alternativo arriba o activar el fallback automático en Ajustes." : ""}</p></div></div>` : "";
+    ? `<div class="lg-alert" data-tone="${m.status === "limit" ? "warning" : "danger"}" role="alert"><span class="lg-alert-icon">${icon("alert")}</span><div class="lg-alert-body"><p class="lg-alert-title">${m.status === "limit" ? "Claude se quedó sin uso" : "No pude responder"}</p><p class="lg-alert-text">${esc(m.error || "")}${m.status === "limit" && m.resetsAt ? ` Vuelve ${esc(relTime(m.resetsAt))}.` : ""}${m.status === "limit" ? " Podés pasar al proveedor alternativo arriba o activar el fallback automático en Ajustes." : ""}</p>${H.repairOffer(m, list) ? `<div class="lg-alert-actions">${btn("Reparar y reintentar", { variant: "glass", size: "sm", icon: "refresh", attrs: `data-repair="${esc(m.id)}" title="Arranca una sesión limpia para esta conversación y vuelve a mandar tu último mensaje"` })}</div>` : ""}</div></div>` : "";
   return `<div class="msg" data-role="assistant" data-id="${esc(m.id)}"><div class="bubble md">${m.content ? renderMarkdown(stripActionBlocks(m.content)) : ""}</div>${msgImages(m)}${msgSources(m)}${actionChips(m)}${alert}<div class="meta">${icon("sparkle", 14)}${esc(provLabel(m))}${m.quick ? ' <span class="msg-tag">consulta rápida</span>' : ""} · ${esc(relTime(m.ts))}${H.formatUsd(m.cost) ? ` <span class="mono">· ${esc(H.formatUsd(m.cost))}</span>` : ""}${m.status === "cancelled" ? " · detenido" : ""}${m.content ? `<button type="button" class="copy-msg" data-copy-msg="${esc(m.id)}" aria-label="Copiar la respuesta completa">${icon("copy", 14)}<span>Copiar respuesta</span></button>` : ""}</div></div>`;
 }
 async function chatClick(e) {
@@ -2120,6 +2229,19 @@ async function chatClick(e) {
     if (S.chat.streaming) return;
     S.chat.conv = await api("GET", `/api/chat/${cv.dataset.conv}`); setActiveConv(cv.dataset.conv); S.chat.forceBottom = true; S.chat.focusTa = true;
     return rerenderChat();
+  }
+  // Reparar y reintentar: el server deja la conversación en una sesión limpia y devuelve tu último mensaje para reenviarlo.
+  const rp = e.target.closest("[data-repair]");
+  if (rp) {
+    if (S.chat.streaming) return;
+    rp.disabled = true;
+    try {
+      const r = await api("POST", `/api/chat/${S.chat.conv.id}/repair`);
+      S.chat.conv = await api("GET", `/api/chat/${S.chat.conv.id}`);
+      if (!String(r.text || "").trim()) { toast("Listo, la conversación quedó sana. Volvé a mandar tu mensaje.", "info"); return rerenderChat(); }
+      await sendMsg(r.text);
+    } catch (err) { rp.disabled = false; toast(err.message, "danger"); }
+    return;
   }
   const un = e.target.closest("[data-undo]");
   if (un) {
@@ -3832,7 +3954,7 @@ const palMin = (t) => { const [h, m] = String(t).split(":").map(Number); return 
 const palUndo = (undoId, after) => (undoId ? { label: "Deshacer", ms: 8000, onClick: async () => {
   try { const u = await api("POST", `/api/actions/${undoId}/undo`); toast(u.summary || "Deshecho"); await after(); } catch (err) { toast(err.message, "danger"); }
 } } : null);
-const palAfterNote = async () => { await loadNotes(); if (onHoy()) paintDay(); };
+const palAfterNote = async () => { await loadNotes(); if (onHoy()) paintDay(); if (S.route === "notas") paintNotas(); };
 const palAfterInbox = async () => { try { S.inbox = await api("GET", "/api/inbox"); } catch { /* sin cambios */ } render(); };
 
 function openPalette() {
@@ -4008,6 +4130,8 @@ function connectEvents() {
       // Una nota de mejora nueva, cambiada o hecha (chat o deshacer, desde esta pestaña u otra).
       await loadNotes();
       if (onHoy()) paintDay();
+      if (S.route === "notas") { paintNotas(); renderTopbar(); }
+      else renderTopbar();
     }
     else if (ev.type === "personal" || ev.type === "data-changed") {
       await loadAll().catch(() => {});
@@ -4029,7 +4153,7 @@ function connectEvents() {
 // ---------- router ----------
 // Una pantalla nueva se suma acá y en TABS (barra). "chat" es la ruta vieja: ahora el chat vive en Hoy.
 // "agentes" es la vista vieja de mensajes entre sesiones: sigue andando, pero la pestaña ya lleva a "sesiones".
-const VIEWS = { hoy: renderHoy, sesiones: renderSesiones, vista: renderVista, calendario: renderCal, agentes: renderAgentes, ajustes: renderAjustes };
+const VIEWS = { hoy: renderHoy, sesiones: renderSesiones, vista: renderVista, notas: renderNotas, calendario: renderCal, agentes: renderAgentes, ajustes: renderAjustes };
 const ALIASES = { chat: "hoy" };
 function render() {
   // En Hoy ya armado, se repintan las partes sin tirar el chat (foco, borrador y scroll quedan).

@@ -86,15 +86,37 @@ function novCard(n) {
   };
 }
 
+const personKey = (s) => oneLine(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+/**
+ * ¿Esta novedad ya se resolvió por el chat? Sí si esa persona tiene un ítem del inbox que el
+ * asistente pasó a respondido, decidido o descartado (statusAt) después de que llegó la novedad.
+ */
+function solvedBy(inbox) {
+  const last = new Map();
+  for (const i of inbox) {
+    const t = Date.parse(i.statusAt);
+    if (i.status === "pendiente" || !Number.isFinite(t)) continue;
+    const k = personKey(i.from);
+    if (k && !(last.get(k) >= t)) last.set(k, t);
+  }
+  return (n) => {
+    const t = last.get(personKey(n.sender));
+    const at = Date.parse(n.at);
+    return t !== undefined && Number.isFinite(at) && at <= t;
+  };
+}
+
 /**
  * Tarjetas de "Te necesitan": ítems abiertos de la cola de sesiones, mensajes pendientes de
  * responder y novedades importantes sin ver. La más vieja primero (la que más espera).
  */
 export function buildQueue({ queue = [], inbox = [], novedades = [] } = {}) {
+  const solved = solvedBy(inbox);
   const cards = [
     ...queue.map(queueCard),
     ...inbox.filter((i) => i.status === "pendiente").map(inboxCard),
-    ...novedades.filter((n) => !n.seen && n.important !== false).map(novCard),
+    ...novedades.filter((n) => !n.seen && n.important !== false && !solved(n)).map(novCard),
   ];
   const t = (c) => { const v = Date.parse(c.at); return Number.isNaN(v) ? Infinity : v; };
   return cards.sort((a, b) => t(a) - t(b));
@@ -906,4 +928,18 @@ export function dayHeader({ mode, nowMs, events } = {}) {
 export function isLongQuote(text) {
   const t = String(text || "");
   return t.length > 150 || t.split("\n").length > 4;
+}
+
+/**
+ * ¿Mostrar "Reparar y reintentar" en este mensaje? Solo en un error de Claude (no límite de uso, no
+ * el alternativo, no un aviso de sesión), si es la última respuesta tuya (los avisos de sesión de
+ * después no cuentan) y hay un mensaje tuyo con texto antes para reenviar.
+ */
+export function repairOffer(m, messages = []) {
+  if (!m || m.role !== "assistant" || m.status !== "error" || m.wake || (m.provider || "claude") !== "claude") return false;
+  const i = messages.findIndex((x) => x && x.id === m.id);
+  if (i < 0) return false;
+  if (messages.slice(i + 1).some((x) => x && (x.role === "user" || (x.role === "assistant" && !x.wake)))) return false;
+  const lastUser = messages.slice(0, i).reverse().find((x) => x && x.role === "user");
+  return Boolean(lastUser && String(lastUser.content || "").trim());
 }

@@ -575,3 +575,216 @@ test("sendChat: con 'Sin trabajo hoy' prendido el turno no lleva la linea del ar
     for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+// ---------- PDFs adjuntos ----------
+
+test("buildTurnPrompt: un PDF adjunto va como [PDF adjunto: ruta] y el rol explica cómo leerlo", () => {
+  const p = path.join("C:\\ws", "adjuntos", "abc12345", "1-aaaaaaaa.pdf");
+  const now = new Date("2026-11-19T15:00:00Z");
+  const c = chat.buildTurnPrompt({ now, convId: "abc12345", text: "resumí esto", attachments: [{ path: p, mime: "application/pdf" }] });
+  assert.equal(c.split("\n").pop(), `[PDF adjunto: ${p}]`);
+  assert.match(chat.IMAGES_HELP, /PDFs: si trae líneas \[PDF adjunto: <ruta>\]/);
+  assert.match(chat.IMAGES_HELP, /Read/);
+  assert.match(chat.IMAGES_HELP, /pages de a 20 como máximo/);
+  assert.match(chat.IMAGES_HELP, /Nunca inventes lo que dice un PDF que no abriste\./);
+  assert.doesNotMatch(chat.IMAGES_HELP, /[\u2013\u2014]/);
+  assert.ok(chat.ROLE.includes(chat.IMAGES_HELP));
+});
+
+test("lightResumePrompt: solo imágenes igual que antes; con algún PDF, [N adjuntos]", async () => {
+  const conv = await startedConv(2);
+  await updateConversation(conv.id, (c) => {
+    c.messages.push(
+      { id: "p1", role: "user", content: "mirá la foto", ts: hoursAgo(1.9), attachments: [{ name: "1-a.png", mime: "image/png" }] },
+      { id: "p2", role: "user", content: "mirá el contrato", ts: hoursAgo(1.8), attachments: [{ name: "2-b.pdf", mime: "application/pdf" }] },
+      { id: "p3", role: "user", content: "las dos cosas", ts: hoursAgo(1.7), attachments: [{ name: "3-c.png", mime: "image/png" }, { name: "4-d.pdf" }, { name: "5-e.png", mime: "image/png" }] },
+    );
+  });
+  const p = chat.lightResumePrompt(await getConversation(conv.id));
+  assert.match(p, /mirá la foto\n\[1 imagen adjunta\]/);
+  assert.match(p, /mirá el contrato\n\[1 adjunto\]/);
+  assert.match(p, /las dos cosas\n\[3 adjuntos\]/);
+});
+
+test("sendChat: si todos los adjuntos son PDF y no hay texto, el título es PDF; con imágenes sigue igual", async () => {
+  const pdf = (n) => ({ name: `${n}-aaaaaaaa.pdf`, path: path.join("C:\\ws", `${n}-aaaaaaaa.pdf`), mime: "application/pdf", size: 10 });
+  const img = { name: "9-bbbbbbbb.png", path: path.join("C:\\ws", "9-bbbbbbbb.png"), mime: "image/png", size: 10 };
+  const run = async (attachments) => {
+    const conv = await chat.newConversation();
+    fakeLive();
+    await chat.sendChat({ convId: conv.id, text: "", attachments, settings, send: noop });
+    return (await getConversation(conv.id)).title;
+  };
+  assert.equal(await run([pdf(1)]), "PDF");
+  assert.equal(await run([pdf(1), pdf(2)]), "PDF");
+  assert.equal(await run([img]), "Imagen");
+  assert.equal(await run([img, pdf(1)]), "Imágenes");
+});
+
+// ---------- sesión trabada: corte por tiempo y "Session ID ... is already in use" ----------
+
+const OK_RUN = { result: { ok: true, text: "RESUMEN: Listo.\nMi señor, listo.", cost: 0.05 } };
+const IN_USE_RUN = { code: 1, stderr: "Error: Session ID 6c87e7f2-1b6f-4277-b1cf-36a4d76c47fa is already in use.\n" };
+
+/** claude -p falso que contesta cada llamada con el paso que toca (el último se repite). */
+function scriptedClaude(steps) {
+  const calls = [];
+  chat.setLiveRunner(async () => null);
+  chat.setClaudeRunner(({ args, prompt }) => {
+    const s = steps[Math.min(calls.length, steps.length - 1)];
+    calls.push({ args, prompt });
+    return { cancel: noop, promise: Promise.resolve({ code: 0, limited: false, stderr: "", timedOut: false, cancelled: false, result: null, ...s }) };
+  });
+  return calls;
+}
+function resetSessionFakes() {
+  chat.setClaudeRunner(null);
+  chat.setLiveRunner(null);
+  chat.setSessionOnDisk(null);
+}
+
+test("sendChat: un primer turno que se corta por tiempo pero ya creó la sesión queda marcado y el próximo va por --resume", async () => {
+  const conv = await chat.newConversation();
+  // Al arrancar la sesión todavía no existe; Claude la crea durante el turno que se corta.
+  let created = false;
+  chat.setSessionOnDisk((id) => created && id === conv.claudeSessionId);
+  chat.setLiveRunner(async () => null);
+  const first = [];
+  chat.setClaudeRunner(({ args }) => { first.push(args); created = true; return { cancel: noop, promise: Promise.resolve({ code: null, limited: false, stderr: "", timedOut: true, cancelled: false, result: null }) }; });
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hacé algo largo", settings, send: noop });
+    assert.equal(argAfter(first[0], "--session-id"), conv.claudeSessionId);
+    assert.equal(msg.status, "error");
+    assert.equal(msg.errorKind, "timeout");
+    assert.match(msg.error, /tardó demasiado/);
+    assert.match(msg.error, /probablemente no se hizo/);
+    assert.match(msg.error, /reintent/i);
+    assert.doesNotMatch(msg.error, new RegExp("[\\u2013\\u2014]"));
+    const saved = await getConversation(conv.id);
+    assert.equal(saved.claudeStarted, true, "la sesión ya existe en disco: queda marcada");
+    const calls = scriptedClaude([OK_RUN]);
+    const again = await chat.sendChat({ convId: conv.id, text: "de nuevo", settings, send: noop });
+    assert.equal(again.status, "ok");
+    assert.equal(argAfter(calls[0].args, "--resume"), conv.claudeSessionId);
+    assert.equal(argAfter(calls[0].args, "--session-id"), null);
+  } finally { resetSessionFakes(); }
+});
+
+test("sendChat: una conversación que quedó con la sesión creada y sin marcar va directo por --resume", async () => {
+  const conv = await chat.newConversation();
+  // Como la del caso real: el primer turno se cortó hace un rato y nunca se marcó claudeStarted.
+  await updateConversation(conv.id, (c) => {
+    c.messages.push(
+      { id: "u1", role: "user", content: "hacé algo largo", ts: hoursAgo(0.2) },
+      { id: "a1", role: "assistant", status: "error", error: "Claude tardó demasiado y lo corté.", content: "", ts: hoursAgo(0.1) },
+    );
+  });
+  chat.setSessionOnDisk((id) => id === conv.claudeSessionId);
+  const calls = scriptedClaude([OK_RUN]);
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hola", settings, send: noop });
+    assert.equal(msg.status, "ok");
+    assert.equal(calls.length, 1);
+    assert.equal(argAfter(calls[0].args, "--resume"), conv.claudeSessionId);
+    assert.equal((await getConversation(conv.id)).claudeStarted, true);
+  } finally { resetSessionFakes(); }
+});
+
+test("sendChat: 'already in use' reintenta el mismo turno con --resume y la conversación sigue sana", async () => {
+  const conv = await chat.newConversation();
+  const calls = scriptedClaude([IN_USE_RUN, OK_RUN]);
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hola", settings, send: noop });
+    assert.equal(msg.status, "ok");
+    assert.equal(calls.length, 2);
+    assert.equal(argAfter(calls[0].args, "--session-id"), conv.claudeSessionId);
+    assert.equal(argAfter(calls[1].args, "--resume"), conv.claudeSessionId, "mismo turno, misma sesión, por --resume");
+    assert.equal(calls[1].prompt, calls[0].prompt, "el mismo mensaje");
+    const saved = await getConversation(conv.id);
+    assert.equal(saved.claudeStarted, true);
+    assert.equal(saved.messages.filter((m) => m.role === "assistant").length, 1);
+  } finally { resetSessionFakes(); }
+});
+
+test("sendChat: si el --resume también falla, cae a una sesión nueva con el arranque liviano", async () => {
+  const conv = await chat.newConversation();
+  const calls = scriptedClaude([IN_USE_RUN, { code: 1, stderr: "Error: algo se rompió" }, OK_RUN]);
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hola", settings, send: noop });
+    assert.equal(msg.status, "ok");
+    assert.equal(calls.length, 3);
+    const fresh = argAfter(calls[2].args, "--session-id");
+    assert.ok(fresh && fresh !== conv.claudeSessionId, "sesión nueva");
+    assert.match(calls[2].prompt, /^\[Retomo esta conversación en una sesión nueva/);
+    assert.match(calls[2].prompt, /hola$/);
+    const saved = await getConversation(conv.id);
+    assert.equal(saved.claudeSessionId, fresh);
+    assert.equal(saved.claudeStarted, true);
+    assert.equal(saved.lightResume, undefined);
+  } finally { resetSessionFakes(); }
+});
+
+test("sendChat: si nada destraba la sesión, el error es claro y sin el texto crudo ni el ID", async () => {
+  const conv = await chat.newConversation();
+  scriptedClaude([IN_USE_RUN]);
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hola", settings, send: noop });
+    assert.equal(msg.status, "error");
+    assert.equal(msg.errorKind, "stuck");
+    assert.match(msg.error, /quedó trabada por un corte anterior/);
+    assert.match(msg.error, /Reparar y reintentar/);
+    assert.doesNotMatch(msg.error, /already in use|6c87e7f2/);
+  } finally { resetSessionFakes(); }
+});
+
+test("sendChat por el vivo: si el vivo dice 'already in use', el turno sigue por claude -p con --resume", async () => {
+  const conv = await chat.newConversation();
+  const livePrompts = [];
+  const live = {
+    sessionId: conv.claudeSessionId,
+    run: ({ prompt }) => { livePrompts.push(prompt); return { cancel: noop, promise: Promise.resolve({ live: true, code: 1, limited: false, timedOut: false, cancelled: false, result: null, stderr: IN_USE_RUN.stderr }) }; },
+  };
+  const calls = [];
+  chat.setLiveRunner(async () => live);
+  chat.setClaudeRunner(({ args, prompt }) => { calls.push({ args, prompt }); return { cancel: noop, promise: Promise.resolve({ code: 0, limited: false, stderr: "", timedOut: false, cancelled: false, ...OK_RUN }) }; });
+  try {
+    const msg = await chat.sendChat({ convId: conv.id, text: "hola", settings, send: noop });
+    assert.equal(msg.status, "ok");
+    assert.equal(livePrompts.length, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(argAfter(calls[0].args, "--resume"), conv.claudeSessionId);
+  } finally { resetSessionFakes(); }
+});
+
+test("repairConversation: deja la conversación en una sesión nueva con el arranque liviano y devuelve el último mensaje del usuario", async () => {
+  const conv = await chat.newConversation();
+  chat.setSessionOnDisk((id) => id === conv.claudeSessionId);
+  await updateConversation(conv.id, (c) => {
+    c.claudeCostTotal = 1.5;
+    c.messages.push(
+      { id: "u1", role: "user", content: "primero", ts: hoursAgo(0.3) },
+      { id: "a1", role: "assistant", status: "ok", content: "Mi señor, listo.", ts: hoursAgo(0.25) },
+      { id: "u2", role: "user", content: "hacé el informe", ts: hoursAgo(0.2) },
+      { id: "a2", role: "assistant", status: "error", provider: "claude", errorKind: "stuck", error: "trabada", content: "", ts: hoursAgo(0.1) },
+    );
+  });
+  try {
+    const r = await chat.repairConversation(conv.id);
+    assert.equal(r.text, "hacé el informe");
+    const saved = await getConversation(conv.id);
+    assert.notEqual(saved.claudeSessionId, conv.claudeSessionId, "sesión nueva");
+    assert.equal(saved.claudeStarted, false);
+    assert.equal(saved.claudeCostTotal, 0);
+    assert.equal(saved.lightResume.from, conv.claudeSessionId, "Retomar completo puede volver a la original");
+    assert.equal(saved.messages.length, 4, "no borra nada del historial");
+
+    const calls = scriptedClaude([OK_RUN]);
+    chat.setSessionOnDisk(() => false);
+    const msg = await chat.sendChat({ convId: conv.id, text: r.text, settings, send: noop });
+    assert.equal(msg.status, "ok");
+    assert.equal(argAfter(calls[0].args, "--session-id"), saved.claudeSessionId);
+    assert.match(calls[0].prompt, /^\[Retomo esta conversación en una sesión nueva/);
+
+    await assert.rejects(() => chat.repairConversation("no-existe"), /No existe/);
+  } finally { resetSessionFakes(); }
+});

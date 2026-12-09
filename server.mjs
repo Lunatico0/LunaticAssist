@@ -10,7 +10,7 @@ import {
   listConversations, allConversations, getConversation, updateConversation, trashConversation, restoreConversation, purgeTrash, CHAT_DIR, DATA_DIR,
 } from "./lib/store.mjs";
 import { MAX_ATTACH_BYTES, saveAttachment, resolveAttachment, collectAttachments, contentTypeFor, purgeOrphanAttachments } from "./lib/attachments.mjs";
-import { LiveChat, wakeAllowed, countWake, assistantName, liveDecision, applyWakeCost } from "./lib/livechat.mjs";
+import { LiveChat, wakeAllowed, countWake, assistantName, liveDecision, applyWakeCost, liveWakeCounts } from "./lib/livechat.mjs";
 import { extractSuggestions } from "./public/suggest.js";
 import { stripActionBlocks } from "./public/md.js";
 import { assistantStatus, dueJobs, closingDecision, applyClosingAnswer, liveBlockReason, JOBS, applyWorkToday, applyPersonalMode, weeklyDue, WEEKLY_WEEKDAY, workFlowOn } from "./lib/schedule.mjs";
@@ -19,9 +19,9 @@ import { localDateKey, localTime, zonedParts, addDays } from "./lib/time.mjs";
 import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs";
 import { TranscriptScanner } from "./lib/transcripts.mjs";
 import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
-import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction } from "./lib/chat.mjs";
+import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction } from "./lib/chat.mjs";
 import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_TEXT_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
-import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode } from "./lib/sessionturn.mjs";
+import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote } from "./lib/sessionturn.mjs";
 import { validateReply, isDuplicateReply, importRepliesFromTimeline, replyKey } from "./lib/agentinbox.mjs";
 import { projectFromSessionName } from "./lib/transcripts.mjs";
 import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened } from "./lib/actions-io.mjs";
@@ -30,7 +30,7 @@ import os from "node:os";
 import { EMPTY_SESSIONS, applySessionEvent, listSessions } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
-import { applyPlan, applyInbox, validateAction } from "./lib/actions.mjs";
+import { applyPlan, applyInbox, validateAction, touchesData } from "./lib/actions.mjs";
 import { findOverlaps, toCalendarEvents } from "./lib/personal.mjs";
 import { NotificationWatcher } from "./lib/notifications.mjs";
 import { classifyImportance, isTruncated, quotaAllows, teamsRunningFrom } from "./lib/importance.mjs";
@@ -98,6 +98,7 @@ const STATIC = {
   "/hoy.js": ["hoy.js", "text/javascript; charset=utf-8"],
   "/icons.js": ["icons.js", "text/javascript; charset=utf-8"],
   "/palette.js": ["palette.js", "text/javascript; charset=utf-8"],
+  "/deckread.js": ["deckread.js", "text/javascript; charset=utf-8"],
   "/vista.js": ["vista.js", "text/javascript; charset=utf-8"],
   "/providers-ui.js": ["providers-ui.js", "text/javascript; charset=utf-8"],
   "/guia-ia.js": ["guia-ia.js", "text/javascript; charset=utf-8"],
@@ -106,7 +107,7 @@ const STATIC = {
 
 // 5.2 paleta (Ctrl+K): lo que puede aplicar por POST /api/actions, y sus Deshacer (los guarda el
 // server, por id; se pierden al reiniciar). Lo demás de la paleta usa las rutas de siempre.
-const PALETTE_ACTIONS = new Set(["note.add", "note.done", "inbox.setStatus"]);
+const PALETTE_ACTIONS = new Set(["note.add", "note.update", "note.done", "inbox.setStatus"]);
 const PALETTE_UNDO_MAX = 50;
 const paletteUndos = new Map();
 
@@ -125,8 +126,26 @@ function broadcast(event) {
 // emiten estos eventos y mientras corre un turno del chat (ahí cambia "respondiendo").
 const DECK_TRIGGERS = new Set(["chat-updated", "agent-reply", "data-changed"]);
 let deckNotifier = null; // se arma después de `live`
+// Marcador "leído hasta" (epoch ms, state.deckReadAt): lo mueve cualquier interacción de Patricio con la UI
+// (POST /api/deck/read) o una respuesta suya desde el deck. unanswered cuenta los mensajes entrantes posteriores.
+let deckSeeded = Promise.resolve(); // el primer arranque siembra el marcador con "ahora" (listen)
+/** Lee el marcador; null si todavía no existe. Espera a que el arranque lo haya sembrado. */
+const deckReadAt = async () => {
+  await deckSeeded;
+  const v = (await getState()).deckReadAt;
+  return Number.isFinite(v) ? v : null;
+};
+/** Sin marcador guardado, lo deja en "ahora": el primer arranque no muestra todo el historial como sin leer. */
+const seedDeckReadAt = () => updateState((st) => (Number.isFinite(st.deckReadAt) ? st : { ...st, deckReadAt: Date.now() }));
+/** Mueve el marcador a "ahora" (nunca hacia atrás), avisa al deck y devuelve el marcador. */
+async function markDeckRead() {
+  const now = Date.now();
+  const st = await updateState((cur) => ({ ...cur, deckReadAt: Math.max(Number.isFinite(cur.deckReadAt) ? cur.deckReadAt : 0, now) }));
+  await deckNotifier.refresh().catch(() => {});
+  return st.deckReadAt;
+}
 /** Cuerpo de GET /api/deck y del evento SSE "deck". */
-const deckNow = () => deckSafe(allConversations, { thinking: () => chatBusy() || live.busy });
+const deckNow = () => deckSafe(allConversations, { thinking: () => chatBusy() || live.busy, readAt: deckReadAt });
 
 // ---------- helpers http ----------
 function json(res, code, data) {
@@ -198,6 +217,7 @@ const live = new LiveChat({
 deckNotifier = createDeckNotifier({
   load: allConversations,
   thinking: () => chatBusy() || live.busy,
+  readAt: deckReadAt,
   emit: (deck) => {
     const frame = `event: deck\ndata: ${JSON.stringify(deck)}\n\n`;
     for (const res of clients) { try { res.write(frame); } catch { clients.delete(res); } }
@@ -252,10 +272,13 @@ setLiveRunner(async (conv) => {
 async function onLiveWake(w) {
   const settings = await getSettings();
   const today = localDateKey();
-  let counter = null;
-  await updateState((s) => { counter = countWake(s.liveWakes, today); return { ...s, liveWakes: counter }; });
   const { clean, suggestions } = extractSuggestions(w.text || "");
   const { content, summary } = summaryFields(stripActionBlocks(clean).trim());
+  // Solo gasta del tope el despertar que dejó texto: uno vacío o con error no le dio nada al usuario.
+  const counts = liveWakeCounts({ ok: w.ok, content });
+  let counter = null;
+  await updateState((s) => { counter = counts ? countWake(s.liveWakes, today) : s.liveWakes; return counts ? { ...s, liveWakes: counter } : s; });
+  if (!counts) console.log(`${liveStamp()} vivo: despertar sin respuesta${w.ok === false ? " (error)" : ""}, no cuenta en el tope`);
   const conv = (w.text || w.peerText) ? await updateConversation(w.convId, (c) => {
     const at = new Date().toISOString();
     if (w.peerText) c.messages.push({ id: `wake-in-${Date.now()}`, role: "agent", from: w.from || "otra sesión", project: null, content: w.peerText, ts: at, source: "vivo", delivered: true });
@@ -355,7 +378,7 @@ async function sessionDecision(convId, { force = false } = {}) {
   // desde el 95 % semanal no corre solo. "Procesar ahora" (force) es manual: no lo frena.
   const sv = savingNow(settings, state, now);
   const bg = backgroundSettings(settings, sv);
-  const d = !force && !sv.backgroundAllowed ? { action: "inbox", reason: "modo ahorro" } : sessionTurnDecision({ now, today: localDateKey(), settings: bg, state, warm });
+  const d = !force && !sv.backgroundAllowed ? { action: "inbox", reason: "modo ahorro", weeklyPct: sv.weeklyPct } : sessionTurnDecision({ now, today: localDateKey(), settings: bg, state, warm });
   // El server de test nunca corre claude; "ask" sí queda: solo arma un ítem de la cola.
   return { settings: bg, d: AUTO || d.action === "ask" ? d : { action: "inbox", reason: "server de test" } };
 }
@@ -370,6 +393,17 @@ async function capNotice(settings) {
   notifyWidget({ kind: "agent", title: "Tope de despertares del día", text: `Llegué a los ${settings.autoWakeDailyMax} despertares de hoy: las respuestas de las sesiones quedan en el buzón y te las paso en tu próximo mensaje.`, open: "#/chat" });
 }
 /**
+ * El turno de sesión no corre (modo ahorro, fría, tope, cerrado): deja en el chat una nota local de
+ * 1 a 2 líneas (sin claude, no gasta) con quién contestó y por qué no se resumió, y lo loguea.
+ */
+async function leaveHeldNote(convId, pending, d, settings) {
+  const note = heldNote(pending, d, { max: settings.autoWakeDailyMax });
+  console.log(`${liveStamp()} turno de sesión: no corre (${d.action === "cap" ? "tope" : d.reason || d.action}) para ${(pending || []).map((m) => m.from).join(", ")}${note ? ", dejo nota en el chat" : ""}`);
+  if (!note) return;
+  const conv = await updateConversation(convId, (c) => { c.messages.push(note); });
+  if (conv) broadcast({ type: "chat-updated", convId, from: "agent" });
+}
+/**
  * Una respuesta nueva en el buzón: turno de sesión si corresponde; si no, aviso crudo como antes.
  * Si la respuesta armó un ítem de la cola (queued), o arma uno frío, el aviso es el del ítem, con sus botones.
  * Una respuesta con su propio ítem (una pregunta) que llega fría no arma la fría: alcanza con su ítem.
@@ -380,6 +414,7 @@ async function routeReply(item, queued = null) {
   const reply = { from: item.from, project: item.project || null, content: item.text };
   const cold = d.action === "ask" ? await addColdItem(item.convId, [reply]).catch((e) => { console.error("cola:", e); return null; }) : null;
   notifyWidget(cold || queued ? queueNotice(queued || cold) : replyNotice(item.from, item.text));
+  if (!cold && !queued) await leaveHeldNote(item.convId, [reply], d, settings).catch((e) => console.error("nota:", e));
   if (d.action === "cap") await capNotice(settings);
 }
 /** Corre el turno de sesión de una conversación: resumen en el chat, costo, tope y aviso al widget. */
@@ -413,9 +448,13 @@ async function runSessionFor(convId) {
     const cold = pending.length && d.action === "ask" ? await addColdItem(convId, pending).catch((e) => { console.error("cola:", e); return null; }) : null;
     if (cold) notifyWidget(queueNotice(cold));
     else if (pending.length) notifyWidget(replyNotice(pending.map((m) => m.from).join(", "), clip(pending.at(-1).content, 240)));
+    if (!cold && pending.length) await leaveHeldNote(convId, pending, d, settings).catch((e) => console.error("nota:", e));
     if (d.action === "cap") await capNotice(settings);
     return;
   }
+  // Un turno en curso (chat o vivo): no se despierta encima, vuelve a la cola. No mira hold: settle
+  // (el mensaje del usuario) corre este turno a propósito mientras retiene la cola.
+  if (!explicit && (chatBusy() || live.busy)) { sessionTurns.notify(convId); return; }
   let r;
   try { r = await runSessionTurn({ convId, settings, saving: await savingOn() }); } catch (e) { if (explicit) await reopenResolved(explicit.itemId); throw e; }
   // "Procesar ahora" que no llegó a procesar (turno con error u ocupado): el ítem vuelve a abrirse.
@@ -425,7 +464,8 @@ async function runSessionFor(convId) {
   // el ítem se cierra como "Ya no había respuestas pendientes", no como procesado.
   if (r.status === "empty") { if (explicit) await closeColdAs(explicit.itemId, COLD_EMPTY); return; }
   const today = localDateKey();
-  if (!explicit) await updateState((s) => ({ ...s, liveWakes: countWake(s.liveWakes, today) }));
+  // Solo gasta del tope el turno que resumió: uno con error deja el texto crudo y no se cobra.
+  if (wakeCounts({ status: r.status, explicit: Boolean(explicit) })) await updateState((s) => ({ ...s, liveWakes: countWake(s.liveWakes, today) }));
   broadcast({ type: "chat-updated", convId, from: "agent" });
   notifyWidget(noticeFromWake(r.msg));
   console.log(`${liveStamp()} turno de sesión: ${r.count} respuesta(s) de ${r.msg.from} por ${r.live ? "el vivo" : "--resume"}, ${r.status}${typeof r.cost === "number" ? `, US$ ${r.cost.toFixed(3)}` : ""}${r.msg.error ? ` (${r.msg.error})` : ""}`);
@@ -1695,6 +1735,7 @@ const server = http.createServer(async (req, res) => {
     if (m === "GET" && pathname === "/api/health") return json(res, 200, { ok: true, version: VERSION, pid: process.pid });
     if (m === "GET" && pathname === "/api/status") return json(res, 200, await statusPayload());
     if (m === "GET" && pathname === "/api/deck") return json(res, 200, await deckNow());
+    if (m === "POST" && pathname === "/api/deck/read") return json(res, 200, { readAt: await markDeckRead() });
 
     if (m === "GET" && pathname === "/api/events") {
       res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", Connection: "keep-alive" });
@@ -1725,8 +1766,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, status, out);
     }
 
-    // ----- notas de mejora (las cambia el asistente con note.*; la UI solo las lee) -----
+    // ----- notas de mejora (las cambia el asistente con note.*; la pantalla Notas las lee, las
+    // marca y edita por POST /api/actions y las borra con DELETE, sin deshacer) -----
     if (m === "GET" && pathname === "/api/notes") return json(res, 200, await readNotes());
+    const ndm = /^\/api\/notes\/([^/]+)$/.exec(pathname);
+    if (ndm && m === "DELETE") {
+      const r = await applyAction({ type: "note.remove", id: decodeParam(ndm[1]) }, { by: "user", internal: true });
+      if (!r.ok) return json(res, /No existe la nota/.test(r.error) ? 404 : 400, { error: r.error });
+      broadcast({ type: "data-changed" });
+      broadcast({ type: "notes" });
+      return json(res, 200, { ok: true, summary: r.summary });
+    }
 
     // ----- acciones de la paleta (5.2): sin claude, con Deshacer -----
     if (m === "POST" && pathname === "/api/actions") {
@@ -2443,6 +2493,17 @@ const server = http.createServer(async (req, res) => {
       if (touchesNotes([r.action])) broadcast({ type: "notes" });
       return json(res, 200, r);
     }
+    // "Reparar y reintentar": sesión nueva liviana para la conversación; el cliente reenvía el texto que devuelve.
+    const rpm = /^\/api\/chat\/([a-z0-9-]+)\/repair$/i.exec(pathname);
+    if (rpm && m === "POST") {
+      if (chatBusy()) return json(res, 409, { error: "Ya hay una respuesta en curso." });
+      // El vivo de esta conversación sigue en la sesión vieja: se cierra (el próximo turno lo arranca en la nueva).
+      if (live.alive && live.convId === rpm[1] && !live.busy) live.stop("reparar conversación");
+      const r = await repairConversation(rpm[1]);
+      console.log(`${liveStamp()} chat: conversación ${rpm[1]} reparada (sesión nueva ${r.conversation.claudeSessionId})`);
+      broadcast({ type: "chat-updated", convId: rpm[1], from: "app" });
+      return json(res, 200, { text: r.text });
+    }
     if (cm && m === "DELETE" && !cm[2]) {
       if (chatBusyWith(cm[1])) return json(res, 409, { error: "Esa conversación está respondiendo: detenela primero." });
       const r = await trashConversation(cm[1]);
@@ -2561,6 +2622,8 @@ async function chatSend(res, convId, { text, provider, from, attachments, full, 
   const att = await collectAttachments(ATTACH_DIR, cm[1], attachments);
   if (!att.ok) return json(res, 400, { error: att.error });
   if ((!text || !String(text).trim()) && !att.items.length) return json(res, 400, { error: "Mensaje vacío." });
+  // Patricio contestó desde el deck (LunaticDeck manda from "deck"): lo que había sin leer queda leído.
+  if (from === "deck") await markDeckRead().catch((e) => console.error("deck:", e.message || e));
   // Las respuestas de sesiones se resumen antes que el mensaje del usuario: se espera el turno
   // de sesión en curso y se corre ya el pendiente de esta conversación. Mientras, no arranca otro.
   const release = sessionTurns.hold();
@@ -2591,6 +2654,8 @@ async function chatSend(res, convId, { text, provider, from, attachments, full, 
       if (from !== "widget") notifyWidget(noticeFromChat(msg));
       broadcast({ type: "chat-updated", convId: cm[1], from: from || "app" });
       if (touchesNotes(msg.actions)) broadcast({ type: "notes" });
+      // Lo resuelto por el chat (inbox respondido, etc.) sale de Te necesitan en toda pestaña, aunque el mensaje venga del widget o del deck.
+      if (touchesData(msg.actions)) broadcast({ type: "data-changed" });
     } catch (e) {
       send({ type: "error", error: String(e.message || e) });
     } finally {
@@ -2654,7 +2719,8 @@ try {
 server.listen(PORT, HOST, () => {
   console.log(`\n  ${APP_NAME}  ->  ${URL_BASE}\n  (Ctrl+C para cerrar)\n`);
   if (!AUTO) console.log(`  Server de test (pid ${process.pid}, puerto ${PORT}): sin jobs automáticos ni claude`);
-  deckNotifier.baseline().catch(() => {});
+  deckSeeded = seedDeckReadAt().catch((e) => console.error("deck:", e.message || e));
+  deckSeeded.then(() => deckNotifier.baseline()).catch(() => {});
   if (AUTO) setTimeout(tick, 1500);
   if (!NO_DESKTOP) { checkTeams(); setInterval(checkTeams, 60 * 1000); }
   syncPlanTimes().catch((e) => console.error("preparación:", e));
