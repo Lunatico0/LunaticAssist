@@ -274,11 +274,6 @@ async function onLiveWake(w) {
   const today = localDateKey();
   const { clean, suggestions } = extractSuggestions(w.text || "");
   const { content, summary } = summaryFields(stripActionBlocks(clean).trim());
-  // Solo gasta del tope el despertar que dejó texto: uno vacío o con error no le dio nada al usuario.
-  const counts = liveWakeCounts({ ok: w.ok, content });
-  let counter = null;
-  await updateState((s) => { counter = counts ? countWake(s.liveWakes, today) : s.liveWakes; return counts ? { ...s, liveWakes: counter } : s; });
-  if (!counts) console.log(`${liveStamp()} vivo: despertar sin respuesta${w.ok === false ? " (error)" : ""}, no cuenta en el tope`);
   const conv = (w.text || w.peerText) ? await updateConversation(w.convId, (c) => {
     const at = new Date().toISOString();
     if (w.peerText) c.messages.push({ id: `wake-in-${Date.now()}`, role: "agent", from: w.from || "otra sesión", project: null, content: w.peerText, ts: at, source: "vivo", delivered: true });
@@ -298,6 +293,11 @@ async function onLiveWake(w) {
     broadcast({ type: "chat-updated", convId: conv.id, from: "agent" });
     notifyWidget(noticeFromWake({ from: w.from, content, summary, suggestions, status: w.ok === false ? "error" : "ok" }, w.peerText));
   }
+  // Solo gasta del tope el despertar que dejó texto y quedó guardado con su aviso: uno vacío, con error o sin chat donde guardarlo no le dio nada al usuario.
+  const counts = liveWakeCounts({ ok: w.ok, content, saved: Boolean(conv) });
+  let counter = null;
+  await updateState((s) => { counter = counts ? countWake(s.liveWakes, today) : s.liveWakes; return counts ? { ...s, liveWakes: counter } : s; });
+  if (!counts) console.log(`${liveStamp()} vivo: despertar sin respuesta guardada${w.ok === false ? " (error)" : ""}, no cuenta en el tope`);
   const wakeMax = backgroundSettings(settings, savingNow(settings, await getState())).autoWakeDailyMax;
   if (!wakeAllowed(counter, today, wakeMax)) {
     live.stop("tope de despertares del día");

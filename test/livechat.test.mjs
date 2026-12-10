@@ -346,3 +346,8 @@ test("liveWakeCounts: cuenta solo el despertar del vivo que dejó texto y no fal
   assert.equal(liveWakeCounts({ ok: true, content: "" }), false);
   assert.equal(liveWakeCounts({ ok: true, content: "   " }), false);
 });
+
+test("bug 2: liveWakeCounts no cuenta si la respuesta no quedó guardada en el chat (no hubo aviso)", () => {
+  assert.equal(liveWakeCounts({ ok: true, content: "Resumen", saved: false }), false);
+  assert.equal(liveWakeCounts({ ok: true, content: "Resumen", saved: true }), true);
+});

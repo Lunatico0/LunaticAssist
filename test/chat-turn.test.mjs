@@ -788,3 +788,12 @@ test("repairConversation: deja la conversación en una sesión nueva con el arra
     await assert.rejects(() => chat.repairConversation("no-existe"), /No existe/);
   } finally { resetSessionFakes(); }
 });
+
+test("bug 2: runSessionTurn no devuelve ok (no gasta despertar) si la conversación desapareció y el resumen no se guardó", async () => {
+  const { deleteConversation } = await import("../lib/store.mjs");
+  const conv = await chat.newConversation();
+  await chat.appendAgentReply(conv.id, { from: "kioskoone-d8", text: "Listo" });
+  fakeLive({ during: () => deleteConversation(conv.id) });
+  const out = await chat.runSessionTurn({ convId: conv.id, settings });
+  assert.notEqual(out.status, "ok");
+});
