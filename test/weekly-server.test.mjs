@@ -24,7 +24,10 @@ const write = (data, name, doc) => writeFileSync(path.join(data, name), JSON.str
 const read = (data, name) => (existsSync(path.join(data, name)) ? JSON.parse(readFileSync(path.join(data, name), "utf8")) : null);
 
 async function startServer({ port, data, env: extra = {} }) {
-  const env = { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1", ...extra };
+  // Transcripts en una carpeta vacía: sin esto el repaso escanea los ~/.claude/projects reales y, en un día
+  // con mucho uso, tarda más que la espera del test.
+  const noTranscripts = mkdtempSync(path.join(tmpdir(), "asis-weekly-tx-"));
+  const env = { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1", ASISTENTE_TRANSCRIPTS: noTranscripts, ASISTENTE_CLAUDE_PROJECTS: noTranscripts, ...extra };
   const server = spawn(process.execPath, [path.join(ROOT, "server.mjs")], { env, stdio: "ignore", windowsHide: true });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* arranca */ } await sleep(150); }
