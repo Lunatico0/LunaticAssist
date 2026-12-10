@@ -558,7 +558,7 @@ async function setPersonalMode(on) {
 }
 // ----- Te necesitan -----
 /** Tarjetas de la cola: sesiones, mensajes para responder y novedades importantes sin ver. */
-const hoyQueue = () => H.buildQueue({ queue: S.queue || [], inbox: (S.inbox && S.inbox.items) || [], novedades: (S.novedades && S.novedades.items) || [] });
+const hoyQueue = () => H.buildQueue({ queue: S.queue || [], inbox: (S.inbox && S.inbox.items) || [], novedades: (S.novedades && S.novedades.items) || [], events: (S.calendar && S.calendar.events) || [], now: new Date() });
 /** La cola partida: lo que va ahora y, fuera de horario, lo de trabajo que espera al próximo día hábil. */
 const queueSplit = () => H.splitQueue(hoyQueue(), workOn());
 /** Las tarjetas que se ven: Ahora, o lo que espera cuando elegís el otro lado del selector. */

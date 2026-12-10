@@ -354,3 +354,40 @@ test("repairOffer: Reparar y reintentar solo en el último error de Claude con u
   assert.equal(H.repairOffer(err, [err]), false, "sin mensaje tuyo no hay qué reintentar");
   assert.equal(H.repairOffer(err, [{ id: "u0", role: "user", content: "" }, err]), false, "un mensaje vacío (solo adjuntos) tampoco");
 });
+
+// ----- bug 1: Te necesitan no muestra lo viejo, lo ya resuelto ni lo que ya pasó -----
+test("buildQueue con now: no muestra mensajes ni mails de hace más de 48 h, sí los recientes", () => {
+  const now = new Date("2026-12-09T15:00:00Z"); // miércoles
+  const inbox = [
+    { id: "viejo", from: "Ana", text: "hola", status: "pendiente", date: "2026-12-07T10:00:00Z", source: "teams" },
+    { id: "mail", from: "Beto", text: "mail", status: "pendiente", date: "2026-12-04T10:00:00Z", source: "outlook" },
+    { id: "nuevo", from: "Caro", text: "hola", status: "pendiente", date: "2026-12-09T09:00:00Z", source: "teams" },
+  ];
+  const novedades = [
+    { id: "n-viejo", source: "teams", sender: "Dani", at: "2026-12-07T09:00:00Z", text: "che", seen: false, important: true },
+    { id: "n-nuevo", source: "teams", sender: "Eli", at: "2026-12-09T14:00:00Z", text: "che", seen: false, important: true },
+  ];
+  assert.deepEqual(H.buildQueue({ inbox, novedades, now }).map((c) => c.ref), ["nuevo", "n-nuevo"]);
+  // sin now no filtra por antigüedad (compatibilidad)
+  assert.equal(H.buildQueue({ inbox, novedades }).length, 5);
+});
+
+test("buildQueue con now: el fin de semana no cuenta como antigüedad (lo del viernes a la tarde sigue el lunes)", () => {
+  const nov = { id: "n1", source: "teams", sender: "Fer", at: "2026-12-04T20:00:00Z", text: "che", seen: false, important: true }; // viernes
+  assert.equal(H.buildQueue({ novedades: [nov], now: new Date("2026-12-07T13:00:00Z") }).length, 1); // lunes
+  assert.equal(H.buildQueue({ novedades: [nov], now: new Date("2026-12-10T13:00:00Z") }).length, 0); // jueves
+});
+
+test("buildQueue con now: un cambio de horario de una reunión que ya terminó no entra; el de una futura sí", () => {
+  const now = new Date("2026-12-09T20:00:00Z");
+  const cal = (id, eventId) => ({ id, source: "calendario", kind: "calendar-change", title: "Movieron Daily", at: "2026-12-09T19:00:00Z", seen: false, important: true, eventId });
+  const events = [{ id: "e-pasada", start: "2026-12-09T18:30:00Z", end: "2026-12-09T19:00:00Z" }, { id: "e-futura", start: "2026-12-10T18:30:00Z", end: "2026-12-10T19:00:00Z" }];
+  const cards = H.buildQueue({ novedades: [cal("c1", "e-pasada"), cal("c2", "e-futura"), cal("c3", "e-desconocida")], events, now });
+  assert.deepEqual(cards.map((c) => c.ref), ["c2", "c3"]);
+});
+
+test("buildQueue con now: un mensaje de inbox ya respondido o descartado no entra aunque sea reciente", () => {
+  const now = new Date("2026-12-09T15:00:00Z");
+  const inbox = ["respondido", "descartado", "decidido"].map((status, i) => ({ id: `i${i}`, from: `P${i}`, text: "x", status, date: "2026-12-09T14:00:00Z", statusAt: "2026-12-09T14:30:00Z" }));
+  assert.equal(H.buildQueue({ inbox, now }).length, 0);
+});

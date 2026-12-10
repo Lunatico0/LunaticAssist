@@ -111,15 +111,38 @@ function solvedBy(inbox) {
  * Tarjetas de "Te necesitan": ítems abiertos de la cola de sesiones, mensajes pendientes de
  * responder y novedades importantes sin ver. La más vieja primero (la que más espera).
  */
-export function buildQueue({ queue = [], inbox = [], novedades = [] } = {}) {
+export function buildQueue({ queue = [], inbox = [], novedades = [], events = [], now = null } = {}) {
   const solved = solvedBy(inbox);
+  // Con now (la UI lo pasa; sin now no se filtra): lo viejo, lo ya resuelto y lo que ya pasó no entra.
+  const fresh = (at) => !now || isFresh(at, now);
+  const eventEnd = new Map((events || []).map((e) => [e && e.id, e && Date.parse(e.end)]));
+  const passed = (n) => Boolean(now) && n.source === "calendario" && eventEnd.has(n.eventId) && eventEnd.get(n.eventId) < now.getTime();
   const cards = [
     ...queue.map(queueCard),
-    ...inbox.filter((i) => i.status === "pendiente").map(inboxCard),
-    ...novedades.filter((n) => !n.seen && n.important !== false && !solved(n)).map(novCard),
+    ...inbox.filter((i) => i.status === "pendiente" && fresh(i.date)).map(inboxCard),
+    ...novedades.filter((n) => !n.seen && n.important !== false && !solved(n) && fresh(n.at) && !passed(n)).map(novCard),
   ];
   const t = (c) => { const v = Date.parse(c.at); return Number.isNaN(v) ? Infinity : v; };
   return cards.sort((a, b) => t(a) - t(b));
+}
+
+/** Antigüedad máxima (horas) de un mensaje o novedad en Te necesitan. El fin de semana no cuenta. */
+export const NEED_MAX_AGE_H = 48;
+const DAY_MS = 86400000;
+/** Milisegundos de sábado y domingo (UTC) entre from y to. */
+function weekendMs(from, to) {
+  let sum = 0;
+  for (let d = Math.floor(from / DAY_MS) * DAY_MS; d < to; d += DAY_MS) {
+    const wd = new Date(d).getUTCDay();
+    if (wd === 0 || wd === 6) sum += Math.min(to, d + DAY_MS) - Math.max(from, d);
+  }
+  return sum;
+}
+/** ¿Es lo bastante reciente para seguir en Te necesitan? Sin fecha válida: sí (ante la duda, se muestra). */
+function isFresh(at, now) {
+  const t = Date.parse(at);
+  if (!Number.isFinite(t)) return true;
+  return now.getTime() - t - weekendMs(t, now.getTime()) <= NEED_MAX_AGE_H * 3600000;
 }
 
 const safeUrl = (u) => {
