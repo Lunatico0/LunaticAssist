@@ -481,6 +481,18 @@ function ghStatusHtml() {
   const t = H.ghStatusText(S.gh);
   return t ? `<p class="xs gh-status" data-tone="warning">${icon("alert", 14)}<span>${esc(t)}</span></p>` : "";
 }
+// Gasto de tokens de los últimos 7 días (GET /api/spend): lo usan Ajustes > Gasto y el número chico de cada sesión.
+let spend = { st: "load", data: null, error: "", at: 0 };
+async function loadSpend() {
+  try { spend = { st: "ok", data: await api("GET", "/api/spend"), error: "", at: Date.now() }; } catch (e) { spend = { st: "error", data: null, error: e.message, at: Date.now() }; }
+}
+/** Gasto efectivo de hoy de una sesión (por nombre), o null si no hay dato. */
+function spendTodayOf(name) {
+  if (!spend.data) return null;
+  const k = H.sessionKey(name);
+  const r = (spend.data.bySession || []).find((x) => H.sessionKey(x.name) === k);
+  return r && r.today && r.today.effective > 0 ? r.today.effective : null;
+}
 async function loadAgents() {
   try { S.agents = await api("GET", "/api/agents"); } catch (e) { S.agents = { messages: [], sessions: [], projects: [], error: e.message }; }
 }
@@ -2479,6 +2491,7 @@ function renderSesiones(main) {
     loadAgents().then(() => S.route === "sesiones" && render());
     return;
   }
+  if (Date.now() - spend.at > 60000) loadSpend().then(() => S.route === "sesiones" && paintSesList());
   main.innerHTML = `<div class="ses-body" id="ses-body">
     <section class="lg-glass panel list-pane" data-level="1" aria-labelledby="t-list">
       <div class="phead ses-phead"><h1 class="ptitle" id="t-list">Sesiones</h1><span class="xs muted">últimos 7 días</span><span class="grow"></span>${btn("Abrir", { variant: "glass", size: "sm", icon: "plus", attrs: `data-ses-open aria-expanded="${S.ses.open}" aria-haspopup="dialog"` })}</div>
@@ -2522,7 +2535,7 @@ function paintSesList() {
   const visible = H.filterThreads(all, { project: S.ses.project, q: S.ses.q });
   const cur = sesCurrent(all, visible);
   const rows = H.groupThreads(visible).map((g) => `<p class="proj">${esc(g.name)}</p>${g.threads.map((t) => `<button type="button" class="trow" data-ses-sel="${esc(t.name)}" aria-current="${Boolean(cur && cur.name === t.name)}">
-      <span class="row trow-top"><span class="dot" data-tone="${t.tone}" aria-hidden="true"></span><span class="sr-only">${esc(t.stateLabel)}: </span><span class="handle ellipsis grow">${esc(t.name)}</span><span class="xs muted">${esc(sesWhen(t.last.ts))}</span></span>
+      <span class="row trow-top"><span class="dot" data-tone="${t.tone}" aria-hidden="true"></span><span class="sr-only">${esc(t.stateLabel)}: </span><span class="handle ellipsis grow">${esc(t.name)}</span>${spendTodayOf(t.name) ? `<span class="xs muted mono" title="Gasto de hoy (tokens efectivos)">${H.formatTokens(spendTodayOf(t.name))}</span>` : ""}<span class="xs muted">${esc(sesWhen(t.last.ts))}</span></span>
       <span class="xs muted clamp2 trow-sub">${esc(t.preview)}</span>
       ${t.waiting ? `<span class="xs strong trow-sub trow-wait">Trabajando en tu pedido</span>` : ""}</button>`).join("")}`).join("");
   const err = S.agents && S.agents.error ? `<p class="xs muted trow-sub">No pude leer los mensajes: ${esc(S.agents.error)}</p>` : "";
@@ -3411,6 +3424,7 @@ const AJ_SECS = [
   { id: "chat", label: "Chat", icon: "chat" },
   { id: "proveedores", label: "Proveedores de IA", icon: "sparkle" },
   { id: "uso", label: "Uso y costo", icon: "clock" },
+  { id: "gasto", label: "Gasto", icon: "chart" },
   { id: "avisos", label: "Avisos", icon: "alert" },
   { id: "github", label: "GitHub", icon: "agents" },
   { id: "atajos", label: "Atajos", icon: "sliders" },
@@ -3461,6 +3475,14 @@ async function loadGithub() {
   const form = $("#aj-scroll .aj-form");
   if (form && ajSec === "github") form.innerHTML = AJ_BODY.github();
 }
+
+async function loadAjSpend() {
+  await loadSpend();
+  const form = $("#aj-scroll .aj-form");
+  if (form && ajSec === "gasto") form.innerHTML = AJ_BODY.gasto();
+}
+/** Tabla del gasto: columnas [titulo, alineacion]; filas ya armadas con celdas escapadas. */
+const spendTable = (cols, rows) => `<div class="aj-tbl-wrap"><table class="aj-tbl"><thead><tr>${cols.map((c) => `<th scope="col"${c[1] === "num" ? ' class="num"' : ""}>${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v, i) => `<td${cols[i][1] === "num" ? ' class="num mono"' : ""}>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
 const AJ_BODY = {
   asistente(s) {
@@ -3574,6 +3596,20 @@ const AJ_BODY = {
         ${repos.length ? repos.map((r) => `<div class="sync"><div><p class="strong">${esc(r.project)}</p><p class="help mono">${esc(r.slug)}${r.branches && r.branches.length ? " · " + esc(r.branches.join(", ")) : ""}</p></div></div>`).join("") : '<p class="help">Ninguna sesión activa tiene repo de GitHub.</p>'}
       </div>`;
   },
+  gasto() {
+    const head = ajHead("Gasto", "Tokens de tus sesiones de Claude Code en los últimos 7 días, leídos de sus transcripts en esta PC. Los \"efectivos\" son tokens equivalentes a entrada (cache leída x0,1, cache escrita x1,25 o x2, salida x5): se comparan dentro de un mismo modelo, no pesan igual entre modelos.");
+    if (spend.st === "load") return `${head}<div aria-busy="true">${skeleton(3)}</div>`;
+    if (spend.st === "error") return `${head}<p class="help" role="alert">No pude traer el gasto: ${esc(spend.error)}</p>`;
+    const d = spend.data || {}, tk = (n) => esc(H.formatTokens(n) || "0");
+    const eff = (b) => tk(b && b.effective);
+    const sessions = d.bySession || [], projects = d.byProject || [], models = d.byModel || [];
+    return `${head}
+      <div class="aj-card"><div class="row between"><span class="strong">Hoy</span><span class="mono">${eff(d.today)}</span></div>
+        <div class="row between"><span class="strong">7 días</span><span class="mono">${eff(d.week)}</span></div></div>
+      <div class="field"><span class="lbl-t">Por proyecto</span>${projects.length ? spendTable([["Proyecto"], ["Hoy", "num"], ["7 días", "num"]], projects.map((p) => [esc(p.project), eff(p.today), eff(p.week)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>
+      <div class="field"><span class="lbl-t">Por sesión</span>${sessions.length ? spendTable([["Sesión"], ["Proyecto"], ["Hoy", "num"], ["7 días", "num"], ["De subagentes (7 días)", "num"], ["Contexto", "num"]], sessions.map((x) => [esc(x.name || x.sessionId.slice(0, 8)), esc(x.project), eff(x.today), eff(x.week), eff(x.subagents && x.subagents.week), tk(x.contextTokens)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>
+      <div class="field"><span class="lbl-t">Por modelo</span>${models.length ? spendTable([["Modelo"], ["Hoy", "num"], ["7 días", "num"]], models.map((m) => [esc(m.model), eff(m.today), eff(m.week)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>`;
+  },
   atajos() {
     const row = (title, help, keys) => `<div class="sync"><div><p class="strong">${title}</p><p class="help">${help}</p></div><span class="col xs mono" style="gap:var(--space-1);text-align:right">${keys}</span></div>`;
     return `${ajHead("Atajos", "Para manejar Lunatic sin mouse y sin abrir la ventana. Por ahora no se pueden cambiar.")}
@@ -3626,6 +3662,7 @@ function paintAj() {
   on("close", (v) => v && save({ closeTime: v }));
   if (ajSec === "proveedores") PV.load();
   if (ajSec === "github") loadGithub();
+  if (ajSec === "gasto") loadAjSpend();
   for (const job of MODEL_JOBS) on(`model-${job}`, (v) => save({ models: { [job]: v } }));
   on("session-effort", (v) => save({ sessionEffort: v }));
   for (const [id, r] of Object.entries(AJ_NUM)) on(id, (v, el) => {

@@ -20,6 +20,7 @@ import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs"
 import { TranscriptScanner } from "./lib/transcripts.mjs";
 import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
 import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction } from "./lib/chat.mjs";
+import { scanSpend, summarizeSpend, coldSessions } from "./lib/spend.mjs";
 import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_TEXT_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
 import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote } from "./lib/sessionturn.mjs";
 import { validateReply, isDuplicateReply, importRepliesFromTimeline, replyKey } from "./lib/agentinbox.mjs";
@@ -1389,6 +1390,17 @@ async function closeSession(name, { by = "usuario", now = new Date() } = {}) {
 // process.kill(pid, 0) (nunca PowerShell).
 const LIVENESS_MS = 60 * 1000;
 const claudeSessionsDir = () => process.env.CLAUDE_SESSIONS_DIR || path.join(os.homedir(), ".claude", "sessions");
+// ASISTENTE_CLAUDE_PROJECTS: otra carpeta de transcripts, solo en un server de test.
+const claudeProjectsDir = () => (isTestServer() && process.env.ASISTENTE_CLAUDE_PROJECTS) || path.join(os.homedir(), ".claude", "projects");
+// Gasto de los últimos 7 días (GET /api/spend): memo de 60 s, una sola promesa si llegan dos pedidos juntos.
+let spendMemo = null;
+function spendNow() {
+  if (spendMemo && Date.now() - spendMemo.at < 60000) return spendMemo.p;
+  const p = scanSpend({ projectsDir: claudeProjectsDir(), days: 7 }).then((scanned) => summarizeSpend(scanned, new Date()));
+  spendMemo = { at: Date.now(), p };
+  p.catch(() => { if (spendMemo && spendMemo.p === p) spendMemo = null; });
+  return p;
+}
 let livenessRunning = null;
 function livenessTick({ graceMs } = {}) {
   if (livenessRunning) return livenessRunning;
@@ -1739,6 +1751,7 @@ const server = http.createServer(async (req, res) => {
     if (m === "GET" && pathname === "/api/health") return json(res, 200, { ok: true, version: VERSION, pid: process.pid });
     if (m === "GET" && pathname === "/api/status") return json(res, 200, await statusPayload());
     if (m === "GET" && pathname === "/api/deck") return json(res, 200, await deckNow());
+    if (m === "GET" && pathname === "/api/spend") return json(res, 200, await spendNow());
     if (m === "POST" && pathname === "/api/deck/read") return json(res, 200, { readAt: await markDeckRead() });
 
     if (m === "GET" && pathname === "/api/events") {

@@ -205,3 +205,16 @@ test("Ajustes > Uso: el modo ahorro automático se explica con los números real
   assert.ok(m, "explicación del automático");
   assert.deepEqual(m.slice(1).map(Number), [SAVING_AHEAD_PTS, SAVING_WINDOW_PCT, SAVING_CUT_PCT]);
 });
+
+test("Ajustes > Gasto: sección después de Uso y costo, desde /api/spend, y el número de hoy en Sesiones", () => {
+  const secs = /const AJ_SECS = \[([\s\S]*?)\r?\n\];/.exec(appSrc);
+  const ids = [...secs[1].matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
+  assert.ok(ids.includes("gasto"), ids.join(","));
+  assert.equal(ids.indexOf("gasto"), ids.indexOf("uso") + 1);
+  const m = /\n {2}gasto\(\) \{([\s\S]*?)\r?\n {2}\},/.exec(appSrc);
+  assert.ok(m, "AJ_BODY.gasto");
+  for (const s of ["Por proyecto", "Por sesión", "Por modelo", "efectivos", "subagentes"]) assert.ok(m[1].includes(s), s);
+  assert.match(appSrc, /api\("GET", "\/api\/spend"\)/);
+  assert.match(appSrc, /title="Gasto de hoy \(tokens efectivos\)"/);
+  assert.ok(!/[—–]/.test(m[1]));
+});
