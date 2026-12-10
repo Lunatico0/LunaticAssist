@@ -502,7 +502,7 @@ async function loadAgents() {
 // y #hoy-day (Mi día: columna en ancho, panel en angosto). Así un aviso nuevo no tira el chat.
 const SRC_LABEL = { teams: "Teams", outlook: "Outlook", asistente: "Asistente" };
 function todayEvents() {
-  const own = ((S.personal && S.personal.events) || []).map((e) => ({ id: e.id, subject: e.title, start: e.start, end: e.end, isAllDay: false, kind: "personal", notes: e.notes || "", focus: e.focus === true }));
+  const own = ((S.personal && S.personal.events) || []).map((e) => ({ id: e.id, subject: e.title, start: e.start, end: e.end, isAllDay: false, kind: "personal", notes: e.notes || "", focus: e.focus === true, condition: e.condition || null, postponed: e.postponed || [] }));
   return T.groupEventsByDay([...((S.calendar && S.calendar.events) || []), ...own]).get(T.localDateKey()) || [];
 }
 function fullState(n) {
@@ -1247,7 +1247,7 @@ function layers() {
 function allEvents() {
   const L = layers();
   const out = L.outlook ? ((S.calendar && S.calendar.events) || []) : [];
-  const own = L.personal ? ((S.personal && S.personal.events) || []).map((e) => ({ id: e.id, subject: e.title, start: e.start, end: e.end, isAllDay: false, kind: "personal", notes: e.notes || "", focus: e.focus === true })) : [];
+  const own = L.personal ? ((S.personal && S.personal.events) || []).map((e) => ({ id: e.id, subject: e.title, start: e.start, end: e.end, isAllDay: false, kind: "personal", notes: e.notes || "", focus: e.focus === true, condition: e.condition || null, postponed: e.postponed || [] })) : [];
   return [...out, ...own];
 }
 function layoutDay(evs) {
@@ -1599,6 +1599,16 @@ function briefBlock(e) {
   if (!lines.length) return "";
   return `<div class="note brief-note"><span class="strong">Brief</span><ul class="brief-lines">${lines.map((l) => `<li class="sm">${esc(l)}</li>`).join("")}</ul></div>`;
 }
+/** Líneas simples de la condición del aviso de un evento personal y de su último aplazamiento. */
+function condLines(e) {
+  if (e.kind !== "personal") return "";
+  const c = e.condition;
+  const p = Array.isArray(e.postponed) && e.postponed.length ? e.postponed[e.postponed.length - 1] : null;
+  const lines = [];
+  if (c && c.type === "weeklyUsageBelow") lines.push(`Avisa solo si el uso semanal está por debajo de ${c.value} %.`);
+  if (p) lines.push(`Se pospuso al ${T.longDate(T.localDateKey(new Date(p.to)))}: ${p.reason}.`);
+  return lines.length ? `<p class="sm ev-pop-cond">${lines.map(esc).join(" ")}</p>` : "";
+}
 function evPopHtml(e) {
   const personal = e.kind === "personal";
   const when = `${T.longDate(evDayKey(e))} · ${evRange(e)}`;
@@ -1611,7 +1621,7 @@ function evPopHtml(e) {
     : `${e.teamsUrl ? link(e.teamsUrl, "primary", "video", "Unirme en Teams") : ""}${e.webLink ? link(e.webLink, "glass", "external", "Abrir en Outlook") : ""}`;
   return `<div class="lg-glass ev-pop" data-level="3" role="dialog" aria-labelledby="ev-pop-t" tabindex="-1">
     <div class="row ev-pop-head"><div class="col ev-pop-ttl">${personal ? `<span>${chip("info", "Personal", { icon: "user" })}</span>` : ""}${H.isFocusEvent(e) ? `<span>${chip("brand", "Foco", { icon: "moon" })}</span>` : ""}${e.isCancelled ? `<span>${chip("danger", "Cancelada")}</span>` : ""}<p class="ev-pop-title" id="ev-pop-t">${esc(e.subject)}</p><p class="sm muted">${esc(when)}</p></div>${btn("Cerrar", { variant: "ghost", size: "sm", icon: "x", iconOnly: true, attrs: "data-pop-close" })}</div>
-    ${dl}${H.canPrep(e) ? prepBlock(e) : ""}${personal ? "" : briefBlock(e)}${personal && e.notes ? `<p class="sm ev-pop-notes">${esc(e.notes)}</p>` : ""}${personal ? '<p class="xs muted">Solo en tu calendario personal: nunca se sube a Outlook.</p>' : ""}
+    ${dl}${H.canPrep(e) ? prepBlock(e) : ""}${personal ? "" : briefBlock(e)}${personal && e.notes ? `<p class="sm ev-pop-notes">${esc(e.notes)}</p>` : ""}${condLines(e)}${personal ? '<p class="xs muted">Solo en tu calendario personal: nunca se sube a Outlook.</p>' : ""}
     <div class="actions">${actions}${btn("Preguntarle al asistente", { variant: "ghost", size: "sm", icon: "chat", attrs: "data-pop-ask" })}</div></div>`;
 }
 const evAnchor = (id) => { const sec = $(".cal"); return (sec && $$("[data-ev]", sec).find((b) => b.dataset.ev === id)) || null; };
@@ -1725,6 +1735,7 @@ function openPersonal({ id, date, startMin, title = "" }) {
     ${field("p-title", "Título", ev ? ev.title : title, "text", 'required maxlength="200" placeholder="Gimnasio, médico, llamar a..."')}
     <div class="inline">${field("p-date", "Día", dKey, "date")}${field("p-from", "Desde", from, "time")}${field("p-to", "Hasta", to, "time")}</div>
     <div class="lg-field"><label class="lg-field-label" for="p-notes">Notas</label><textarea id="p-notes" class="lg-input lg-textarea" rows="3">${esc(ev ? ev.notes || "" : "")}</textarea></div>
+    <div class="lg-field"><label class="lg-field-label" for="p-cond">Avisar solo si el uso semanal está por debajo de (%)</label><input id="p-cond" class="lg-input" type="number" min="1" max="100" step="1" value="${ev && ev.condition ? esc(ev.condition.value) : ""}" placeholder="Vacío: avisa siempre"><p class="help">Si al llegar la hora el uso semanal no está por debajo, no aviso y el evento pasa al siguiente día hábil.</p></div>
     <p class="help">Solo en tu calendario personal: nunca se manda a Outlook ni a Teams.</p>
     <div id="p-msg" aria-live="polite"></div></form>`;
   const d = openDialog({
@@ -1735,7 +1746,7 @@ function openPersonal({ id, date, startMin, title = "" }) {
   setTimeout(() => $d("#p-title").focus(), 60);
   $d("[data-close]").addEventListener("click", d.close);
   const save = async () => {
-    const payload = { title: $d("#p-title").value, start: `${$d("#p-date").value}T${$d("#p-from").value}`, end: `${$d("#p-date").value}T${$d("#p-to").value}`, notes: $d("#p-notes").value };
+    const payload = { title: $d("#p-title").value, start: `${$d("#p-date").value}T${$d("#p-from").value}`, end: `${$d("#p-date").value}T${$d("#p-to").value}`, notes: $d("#p-notes").value, condition: $d("#p-cond").value ? { type: "weeklyUsageBelow", value: Number($d("#p-cond").value) } : null };
     try {
       const r = await api(ev ? "PUT" : "POST", ev ? `/api/personal/${ev.id}` : "/api/personal", payload);
       S.personal = await api("GET", "/api/personal");
@@ -3492,6 +3503,7 @@ const AJ_BODY = {
       <div class="field"><span class="lbl-t" id="l-days">Días hábiles</span><div class="days" role="group" aria-labelledby="l-days">${WD.map(([l, n, name]) => `<button type="button" class="chip-btn" data-wd="${n}" aria-pressed="${s.workdays.includes(n)}" aria-label="${name}">${l}</button>`).join("")}</div></div>
       <div class="aj-row">
         ${ajField("vac", "De vacaciones hasta", ajInput("vac", s.vacationUntil || "", { type: "date" }) + (s.vacationUntil ? btn("Quitar fecha", { variant: "ghost", size: "sm", icon: "x", attrs: "data-clear-vac" }) : ""), "Inclusive. Hasta esa fecha la app queda fuera del flujo de trabajo.")}
+        ${ajField("open", "Hora de inicio", ajInput("open", s.openTime || "09:00", { type: "time", mono: true }), "El modo ahorro mide tu ritmo semanal solo de esta hora a la de cierre, en tus días hábiles.", "fixed")}
         ${ajField("close", "Hora de cierre", ajInput("close", s.closeTime, { type: "time", mono: true }), "Te pregunto si cerramos todo.", "fixed")}
       </div>
       ${ajField("prep", "Anticipación de la preparación", ajNumber("prep", s.prepLeadMinutes, "minutos", 'min="0" max="1440" step="5"'), "Los items del plan ligados a una reunión te avisan esto antes. Cada uno puede tener la suya.")}
@@ -3503,7 +3515,6 @@ const AJ_BODY = {
       })()}`;
   },
   chat(s) {
-        ${ajField("open", "Hora de inicio", ajInput("open", s.openTime || "09:00", { type: "time", mono: true }), "El modo ahorro mide tu ritmo semanal solo de esta hora a la de cierre, en tus días hábiles.", "fixed")}
     return `${ajHead("Chat", "Con qué IA hablás y qué pasa si se queda sin uso.")}
       <div class="aj-card"><div class="row between"><div><span class="strong">Proveedores de IA</span><p class="help">Claude, Gemini, Groq y las demás: el orden, las claves y qué pasa cuando una se queda sin uso.</p></div>${btn("Proveedores de IA", { variant: "glass", size: "sm", attrs: 'data-aj-sec="proveedores"' })}</div></div>`;
   },
@@ -3660,6 +3671,7 @@ function paintAj() {
   bindSegmented(sc, "theme", (v) => { applyTheme(v); renderSidebar(); save({ theme: v }); });
   const on = (id, fn) => { const el = $("#" + id, sc); if (el) el.addEventListener("change", () => fn(el.value, el)); };
   on("vac", (v) => save({ vacationUntil: v || null }, true));
+  on("open", (v) => v && save({ openTime: v }));
   on("close", (v) => v && save({ closeTime: v }));
   if (ajSec === "proveedores") PV.load();
   if (ajSec === "github") loadGithub();
@@ -3671,7 +3683,6 @@ function paintAj() {
     const err = $(`#${id}-e`, sc);
     el.setAttribute("aria-invalid", String(!p.ok));
     if (err) { err.hidden = p.ok; err.textContent = p.ok ? "" : p.error; }
-  on("open", (v) => v && save({ openTime: v }));
     if (p.ok) save({ [r.key]: p.value }, r.key === "dailyUsagePct" || r.key === "usageAlertPct");
   });
   const gf = $("#grp-form", sc);

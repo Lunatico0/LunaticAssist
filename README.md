@@ -152,7 +152,7 @@ La IA no edita los archivos de `data/` a mano: termina su respuesta con bloques 
 | `plan.remove` | Saca un item del plan. |
 | `plan.move` | Lo pasa a otro día u otra hora. |
 | `plan.update` | Cambia el texto o la hora de un item. |
-| `personal.add`, `personal.update`, `personal.remove` | Calendario personal (nunca se sincroniza). |
+| `personal.add`, `personal.update`, `personal.remove` | Calendario personal (nunca se sincroniza). `add` y `update` aceptan `condition` opcional, por ejemplo `{"type": "weeklyUsageBelow", "value": 85}`: a la hora del evento, si el uso semanal no está por debajo de `value`, no avisa y reagenda el evento al siguiente día hábil a la misma hora (queda en `postponed`). `condition: null` la saca. Solo los eventos con condición avisan. |
 | `session.open` | Abre una sesión nueva de la IA en otro proyecto o carpeta, con un prompt inicial. |
 | `note.add`, `note.update`, `note.done` | Notas de mejoras o fixes chicos para proponer. |
 

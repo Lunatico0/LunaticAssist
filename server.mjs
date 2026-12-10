@@ -33,6 +33,7 @@ import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
 import { applyPlan, applyInbox, validateAction, touchesData } from "./lib/actions.mjs";
 import { findOverlaps, toCalendarEvents } from "./lib/personal.mjs";
+import { dueConditionalAlerts, checkCondition, postponeEvent, alertKey, conditionText } from "./lib/personalalerts.mjs";
 import { NotificationWatcher } from "./lib/notifications.mjs";
 import { classifyImportance, isTruncated, quotaAllows, teamsRunningFrom } from "./lib/importance.mjs";
 import { diffCalendars } from "./lib/caldiff.mjs";
@@ -799,6 +800,8 @@ async function tick() {
     // Tareas de Planner sin tarjeta (2.5): solo archivos, cero tokens, solo con el flujo de trabajo prendido.
     await plannerTick(now).catch((e) => console.error("planner:", e));
     await prepTick(now, settings).catch((e) => console.error("preparación:", e));
+    // Avisos del calendario personal con condición (lib/personalalerts.mjs): solo reloj y archivos, cero tokens.
+    await personalAlertTick(now, settings).catch((e) => console.error("avisos personales:", e));
     // Seguimientos vencidos: solo reloj y archivos (cero tokens), corre también con modo ahorro.
     await followupTick(now).catch((e) => console.error("seguimientos:", e));
     // Modo foco: el resumen al terminar la reunión. Solo reloj y archivos (cero tokens).
@@ -1213,6 +1216,32 @@ function findLocalArtifact(id) {
   if (!it) return null;
   const resolved = localArtifactCandidates(it).find((p) => existsSync(p));
   return resolved ? { ...it, path: resolved } : null;
+}
+
+/**
+ * Eventos personales con condición a los que les toca el aviso: con la condición cumplida (uso semanal de
+ * state.json) avisa al widget; si no, no avisa y el evento se reagenda al siguiente día hábil a la misma hora,
+ * con el registro en event.postponed. Los avisos hechos quedan en state.personalAlerted.
+ */
+async function personalAlertTick(now, settings) {
+  const st = await getState();
+  const alerted = new Set(st.personalAlerted || []);
+  if (!dueConditionalAlerts(await readPersonal(), now, alerted).length) return;
+  const notices = [];
+  let moved = false;
+  await runSerialized(async () => {
+    let doc = await readPersonal();
+    for (const e of dueConditionalAlerts(doc, now, alerted)) {
+      const c = checkCondition(e.condition, st.usage, now);
+      if (c.met) { alerted.add(alertKey(e)); notices.push({ kind: "personal", title: e.title, text: conditionText(e.condition) ? `${conditionText(e.condition)} (${c.pct === null ? "sin dato de uso" : c.pct + " %"}): se cumple.` : e.title, open: "#/calendario" }); continue; }
+      doc = postponeEvent(doc, e.id, { reason: c.reason, pct: c.pct, workdays: settings.workdays, now }).doc;
+      moved = true;
+    }
+    if (moved) await writeJsonAtomic("personal.json", doc);
+  });
+  await updateState((s) => ({ ...s, personalAlerted: [...alerted].slice(-200) }));
+  if (moved) broadcast({ type: "personal" });
+  for (const n of notices) notifyWidget(n);
 }
 
 async function prepTick(now, settings) {
@@ -1974,8 +2003,8 @@ const server = http.createServer(async (req, res) => {
     const pm = /^\/api\/personal(?:\/([a-z0-9-]+))?$/i.exec(pathname);
     if (pm && ["POST", "PUT", "DELETE"].includes(m)) {
       const body = m === "DELETE" ? {} : await readBody(req);
-      const action = m === "POST" ? { type: "personal.add", title: body.title, start: body.start, end: body.end, notes: body.notes || "", ...(body.focus === true ? { focus: true } : {}) }
-        : m === "PUT" ? { type: "personal.update", id: pm[1], ...pick(body, ["title", "start", "end", "notes"]) }
+      const action = m === "POST" ? { type: "personal.add", title: body.title, start: body.start, end: body.end, notes: body.notes || "", ...(body.focus === true ? { focus: true } : {}), ...("condition" in body ? { condition: body.condition } : {}) }
+        : m === "PUT" ? { type: "personal.update", id: pm[1], ...pick(body, ["title", "start", "end", "notes", "condition"]) }
         : { type: "personal.remove", id: pm[1] };
       if (m !== "POST" && !pm[1]) return json(res, 400, { error: "Falta el id." });
       const r = await applyAction(action, { by: "user" });
