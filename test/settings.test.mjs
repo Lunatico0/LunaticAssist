@@ -187,3 +187,14 @@ test("el campo legado openai vacío por defecto y guardar con baseUrl vacía val
   assert.equal(r.ok, true, JSON.stringify(r.errors));
   await writeJsonAtomic("settings.json", {});
 });
+
+test("sessionEffort: medium por defecto; acepta low, medium, high y rechaza lo demás", async () => {
+  assert.equal((await getSettings()).sessionEffort, "medium");
+  for (const v of ["low", "high", "medium"]) {
+    assert.equal((await saveSettings({ sessionEffort: v })).ok, true, v);
+    assert.equal((await getSettings()).sessionEffort, v);
+  }
+  for (const v of ["max", "xhigh", "", null, 3]) assert.equal((await saveSettings({ sessionEffort: v })).ok, false, String(v));
+  assert.match((await saveSettings({ sessionEffort: "max" })).errors.join(" "), /esfuerzo/i);
+  assert.equal((await getSettings()).sessionEffort, "medium");
+});

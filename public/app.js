@@ -3430,7 +3430,8 @@ const AJ_NUM = {
 };
 
 /** Etiquetas en criollo para cada trabajo de lib/models.mjs MODEL_JOBS, en el orden de la tabla de Ajustes. */
-const MODEL_LABEL = { chat: "Chat", wake: "Despertar sesión", sync: "Lectura de Teams/Outlook", brief: "Brief de reunión", debrief: "¿Cómo salió?", weekly: "Repaso del viernes" };
+const MODEL_LABEL = { chat: "Chat", wake: "Despertar sesión", sync: "Lectura de Teams/Outlook", brief: "Brief de reunión", debrief: "¿Cómo salió?", weekly: "Repaso del viernes", session: "Sesiones de proyecto" };
+const SESSION_EFFORT_OPTIONS = ["low", "medium", "high"];
 const MODEL_OPTIONS = ["opus", "sonnet", "haiku"];
 
 const ajSwitch = (key, on, label, help) => `<div class="setting"><div><span class="strong" id="l-${key}">${label}</span><p>${help}</p></div><button type="button" class="switch" role="switch" aria-checked="${Boolean(on)}" aria-labelledby="l-${key}" data-switch="${key}"></button></div>`;
@@ -3516,8 +3517,9 @@ const AJ_BODY = {
       </div>
       ${ajField("fullMax", "Tope diario de lecturas completas", ajNumber("fullMax", s.fullReadDailyMax, `hoy van ${reads}`, 'min="0" max="200" step="1"'), "Cuando un aviso importante viene recortado, hago una lectura en Teams. 0 las apaga.")}
       <div class="aj-card"><div class="row between"><span class="strong">Modelo por tipo de trabajo</span>${btn("Volver a lo recomendado", { variant: "ghost", size: "sm", attrs: "data-models-reset" })}</div>
-        <p class="help">Qué modelo de Claude usa cada cosa. En modo ahorro, Lectura de Teams/Outlook, Despertar sesión y Brief de reunión bajan a Haiku; Chat, ¿Cómo salió? y Repaso del viernes no cambian.</p>
+        <p class="help">Qué modelo de Claude usa cada cosa. En modo ahorro, Lectura de Teams/Outlook, Despertar sesión y Brief de reunión bajan a Haiku; Chat, ¿Cómo salió?, Repaso del viernes y Sesiones de proyecto no cambian.</p>
         ${MODEL_JOBS.map((job) => `<div class="row between" data-model-row="${job}"><label class="sm" for="model-${job}">${esc(MODEL_LABEL[job])}</label>${ajSelect(`model-${job}`, modelFor(s, job), MODEL_OPTIONS)}</div>`).join("")}
+        <div class="row between"><label class="sm" for="session-effort">Esfuerzo de sesiones de proyecto</label>${ajSelect("session-effort", s.sessionEffort || "medium", SESSION_EFFORT_OPTIONS)}</div>
       </div>`;
   },
   avisos(s) {
@@ -3625,6 +3627,7 @@ function paintAj() {
   if (ajSec === "proveedores") PV.load();
   if (ajSec === "github") loadGithub();
   for (const job of MODEL_JOBS) on(`model-${job}`, (v) => save({ models: { [job]: v } }));
+  on("session-effort", (v) => save({ sessionEffort: v }));
   for (const [id, r] of Object.entries(AJ_NUM)) on(id, (v, el) => {
     const p = H.parseIntIn(v, r.min, r.max, { empty: r.empty });
     const err = $(`#${id}-e`, sc);
@@ -3669,7 +3672,7 @@ async function ajClick(e) {
   }
   if (e.target.closest("[data-clear-vac]")) return save({ vacationUntil: null }, true);
   if (e.target.closest("[data-daily-auto]")) return save({ dailyUsagePct: null }, true);
-  if (e.target.closest("[data-models-reset]")) return save({ models: { ...RECOMMENDED_MODELS } }, true);
+  if (e.target.closest("[data-models-reset]")) return save({ models: { ...RECOMMENDED_MODELS }, sessionEffort: "medium" }, true);
   const gd = e.target.closest("[data-group-del]");
   if (gd) return save({ importantGroups: (S.settings.importantGroups || []).filter((g) => g.name !== gd.dataset.groupDel) }, true);
   const gm = e.target.closest("[data-group-mode]");

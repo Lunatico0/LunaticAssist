@@ -208,6 +208,17 @@ test("session.open necesita prompt y project o path", () => {
   assert.equal(validateAction({ type: "session.open", project: "x", prompt: "y".repeat(8001) }).ok, false, "prompt demasiado largo");
 });
 
+test("session.open valida model (haiku, sonnet, opus) y effort (low, medium, high)", () => {
+  const base = { type: "session.open", project: "x", prompt: "y" };
+  for (const m of ["haiku", "sonnet", "opus"]) assert.equal(validateAction({ ...base, model: m }).ok, true, m);
+  for (const e of ["low", "medium", "high"]) assert.equal(validateAction({ ...base, effort: e }).ok, true, e);
+  assert.equal(validateAction({ ...base, model: "gpt" }).ok, false);
+  assert.match(validateAction({ ...base, model: "gpt" }).errors.join(" "), /model/);
+  assert.equal(validateAction({ ...base, effort: "max" }).ok, false);
+  assert.match(validateAction({ ...base, effort: "max" }).errors.join(" "), /effort/);
+  assert.equal(validateAction({ ...base, model: "" }).ok, false);
+});
+
 test("plan.add acepta una reunión y la anticipación (preparación)", () => {
   assert.equal(validateAction({ type: "plan.add", date: "2026-11-18", text: "Pretest", meeting: "UX Meet Estudio", leadMin: 120 }).ok, true);
   assert.equal(validateAction({ type: "plan.add", date: "2026-11-18", text: "Pretest", meeting: "UX Meet Estudio", leadMin: -5 }).ok, false);

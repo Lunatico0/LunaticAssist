@@ -122,6 +122,7 @@ test("buildLaunch sin wt cae a cmd start con el prompt saneado", () => {
   assert.equal(l.verbatim, true);
   const line = l.args.join(" ");
   assert.ok(line.includes(`start "mi-blog" /D "${DIR}" "${CLAUDE}" --name "mi-blog" "Fijate 'esto'`));
+  assert.ok(!line.includes("--model") && !line.includes("--effort"), "sin model ni effort no se agregan");
   const prompt = line.slice(line.indexOf("Fijate"));
   assert.doesNotMatch(prompt.slice(0, -2), /["&|<>^%\n\r]/, "el prompt no lleva nada que cmd interprete");
 });
@@ -161,12 +162,29 @@ test("openSession resuelve la carpeta, arma el prompt final y lanza una sola vez
   assert.equal(spawn.calls.length, 1);
   const args = spawn.calls[0].args;
   assert.equal(args[6], DIR);
-  assert.equal(args[9], "mi-blog");
-  assert.match(args[10], /^Entrá a mi mail/);
-  assert.match(args[10], /c1/);
+  assert.deepEqual(args.slice(8, 12), ["--model", "sonnet", "--effort", "medium"], "sin settings: sonnet y medium");
+  assert.equal(args[12], "--name");
+  assert.equal(args[13], "mi-blog");
+  assert.match(args[14], /^Entrá a mi mail/);
+  assert.match(args[14], /c1/);
   assert.equal(r.dir, DIR);
   assert.equal(r.name, "mi-blog");
   assert.match(r.summary, /Abrí una sesión de Claude en C:\\ws\\personal\\mi-blog/);
+});
+
+test("buildLaunch con model y effort los pone antes de --name, en wt y en cmd", () => {
+  const w = buildLaunch({ dir: DIR, prompt: "x", claudeBin: CLAUDE, wtBin: WT, model: "haiku", effort: "low" });
+  assert.deepEqual(w.args.slice(7, 13), [CLAUDE, "--model", "haiku", "--effort", "low", "--name"]);
+  const c = buildLaunch({ dir: DIR, prompt: "x", claudeBin: CLAUDE, wtBin: null, model: "opus", effort: "high" });
+  assert.ok(c.args.join(" ").includes(`"${CLAUDE}" --model opus --effort high --name "mi-blog"`));
+});
+
+test("openSession: a.model y a.effort mandan; si no, los ajustes; si no, sonnet y medium", () => {
+  const run = (a, settings) => { const spawn = fakeSpawn(); openSession({ type: "session.open", project: "mi blog", prompt: "x", ...a }, { ...deps(), spawn, claudeBin: CLAUDE, wtBin: WT, settings }); return spawn.calls[0].args.slice(8, 12); };
+  assert.deepEqual(run({ model: "opus", effort: "high" }, { models: { session: "haiku" }, sessionEffort: "low" }), ["--model", "opus", "--effort", "high"]);
+  assert.deepEqual(run({}, { models: { session: "haiku" }, sessionEffort: "low" }), ["--model", "haiku", "--effort", "low"]);
+  assert.deepEqual(run({}, {}), ["--model", "sonnet", "--effort", "medium"]);
+  assert.deepEqual(run({}, undefined), ["--model", "sonnet", "--effort", "medium"]);
 });
 
 test("openSession no lanza nada si la carpeta no se resuelve", () => {

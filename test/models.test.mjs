@@ -11,7 +11,7 @@ const { saveSettings, getSettings } = await import("../lib/store.mjs");
 const { savingState, backgroundSettings } = await import("../lib/usage.mjs");
 
 test("MODEL_JOBS y RECOMMENDED_MODELS: un recomendado por cada trabajo", () => {
-  assert.deepEqual(MODEL_JOBS, ["chat", "wake", "sync", "brief", "debrief", "weekly"]);
+  assert.deepEqual(MODEL_JOBS, ["chat", "wake", "sync", "brief", "debrief", "weekly", "session"]);
   for (const job of MODEL_JOBS) assert.equal(typeof RECOMMENDED_MODELS[job], "string", job);
   assert.equal(RECOMMENDED_MODELS.chat, "sonnet");
   assert.equal(RECOMMENDED_MODELS.wake, "haiku");
@@ -19,6 +19,7 @@ test("MODEL_JOBS y RECOMMENDED_MODELS: un recomendado por cada trabajo", () => {
   assert.equal(RECOMMENDED_MODELS.brief, "sonnet");
   assert.equal(RECOMMENDED_MODELS.debrief, "sonnet");
   assert.equal(RECOMMENDED_MODELS.weekly, "sonnet");
+  assert.equal(RECOMMENDED_MODELS.session, "sonnet");
 });
 
 test("modelFor: sin nada guardado devuelve el recomendado de ese trabajo", () => {
@@ -116,4 +117,10 @@ test("effectiveModel: el modo ahorro baja opus a sonnet y no toca lo demás", ()
 test("effectiveModel: Pensar más fuerza opus, con o sin ahorro", () => {
   assert.equal(effectiveModel({}, "chat", { think: true }), "opus");
   assert.equal(effectiveModel({ models: { chat: "haiku" } }, "chat", { saving: true, think: true }), "opus");
+});
+
+test("modelFor session: sonnet por defecto, y el guardado gana", () => {
+  assert.equal(modelFor({}, "session"), "sonnet");
+  assert.equal(modelFor({ claudeModel: "opus" }, "session"), "sonnet", "sin alias viejo");
+  assert.equal(modelFor({ models: { session: "haiku" } }, "session"), "haiku");
 });
