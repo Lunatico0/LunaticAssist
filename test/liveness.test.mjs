@@ -104,3 +104,15 @@ test("readProcStarts: fuera de Windows usa kill(pid, 0) con procStart null", asy
   assert.equal(m.get(process.pid), null);
   assert.equal(m.has(2 ** 22 + 12345), false);
 });
+
+test("bug 4: una sesión nunca vista viva que lleva más de 12 h callada y sin proceso también se cierra sola", () => {
+  const live = new Set();
+  const seen = new Set();
+  assert.deepEqual(livenessActions([entry({ lastInAt: ago(60 * 13) })], live, NOW, { seen }), { close: ["Asistente IAs"], reopen: [] });
+  // más reciente que el umbral: sigue como estaba (puede ser una sesión que solo contesta por HTTP)
+  assert.deepEqual(livenessActions([entry({ lastInAt: ago(60 * 11) })], live, NOW, { seen }), { close: [], reopen: [] });
+  // sin ninguna fecha de actividad no hay cómo saber su edad: no se cierra
+  assert.deepEqual(livenessActions([entry({ lastInAt: null })], live, NOW, { seen }), { close: [], reopen: [] });
+  // viva: nunca
+  assert.deepEqual(livenessActions([entry({ lastInAt: ago(60 * 13) })], new Set(["asistente ias"]), NOW, { seen }), { close: [], reopen: [] });
+});
