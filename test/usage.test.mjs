@@ -295,3 +295,60 @@ test("usageDayLog: guarda startPct y pct del dia, no muta y conserva 14 fechas",
   assert.equal(keys[keys.length - 1], "2026-11-27");
   assert.ok(!keys.includes("2026-11-01"));
 });
+
+// ---------- modo ahorro con horario de trabajo ----------
+// Semana que renueva el miércoles 4:00 (AR, UTC-3) y se trabaja de lunes a viernes de 9:00 a 18:00:
+// de mié 02/12 4:00 a mié 09/12 4:00 hay 5 días de trabajo (mié, jue, vie, lun, mar) = 45 h.
+const WORK = { workdays: [1, 2, 3, 4, 5], openTime: "09:00", closeTime: "18:00" };
+const WK_START = Date.parse("2026-12-02T07:00:00Z"); // mié 4:00 AR
+const WK_END = Date.parse("2026-12-09T07:00:00Z"); // mié 4:00 AR
+const weeklyAt = (pct, nowIso) => ({ status: "allowed", at: nowIso, windows: { seven_day: { pct, resetsAt: new Date(WK_END).toISOString(), at: nowIso } } });
+
+test("workMsBetween: cuenta solo de lunes a viernes de 9 a 18 en hora Argentina", async () => {
+  const { workMsBetween } = await import("../lib/usage.mjs");
+  assert.equal(workMsBetween(WK_START, WK_END, WORK), 45 * HOUR, "5 días de 9 h");
+  assert.equal(workMsBetween(Date.parse("2026-12-05T03:00:00Z"), Date.parse("2026-12-07T11:00:00Z"), WORK), 0, "sáb 0:00 a lun 8:00: fin de semana y antes de abrir");
+  assert.equal(workMsBetween(Date.parse("2026-12-03T11:00:00Z"), Date.parse("2026-12-03T15:00:00Z"), WORK), 3 * HOUR, "jue 8:00 a 12:00: la hora antes de abrir no cuenta");
+  assert.equal(workMsBetween(WK_START, WK_START, WORK), 0);
+  assert.equal(workMsBetween(WK_START, WK_END, { ...WORK, openTime: "18:00" }), null, "horario inválido: null");
+  assert.equal(workMsBetween(WK_START, WK_END, { ...WORK, workdays: [] }), null, "sin días: null");
+});
+
+test("savingState con work: el reinicio de madrugada no suma horas; antes de abrir el ritmo esperado es 0", async () => {
+  const { savingState } = await import("../lib/usage.mjs");
+  const early = "2026-12-02T09:00:00Z"; // mié 6:00 AR, antes de empezar
+  const sv = savingState({ usage: weeklyAt(10, early), now: new Date(early), work: WORK });
+  assert.equal(sv.aheadPts, 10, "0 % de la semana de trabajo transcurrido");
+  const cal = savingState({ usage: weeklyAt(10, early), now: new Date(early) });
+  assert.equal(cal.aheadPts, 9, "sin work sigue contando horas corridas (2 h de 168)");
+});
+
+test("savingState con work: el % de semana es horas trabajadas sobre el total de horas de trabajo", async () => {
+  const { savingState } = await import("../lib/usage.mjs");
+  const now = "2026-12-03T12:00:00Z"; // jue 9:00 AR: terminó el miércoles = 9 h de 45 = 20 %
+  const a = savingState({ usage: weeklyAt(30, now), now: new Date(now), work: WORK });
+  assert.equal(a.aheadPts, 10);
+  assert.equal(a.on, false);
+  const b = savingState({ usage: weeklyAt(36, now), now: new Date(now), work: WORK });
+  assert.equal(b.aheadPts, 16);
+  assert.equal(b.on, true);
+  assert.equal(b.reason, "adelantado");
+  const cal = savingState({ usage: weeklyAt(30, now), now: new Date(now) });
+  assert.equal(cal.aheadPts, 13, "horas corridas: 29 h de 168 = 17 %");
+});
+
+test("savingState con work: la última hora de trabajo antes de la renovación ya es el 100 % de la semana", async () => {
+  const { savingState } = await import("../lib/usage.mjs");
+  const now = "2026-12-08T21:00:00Z"; // mar 18:00 AR: ya no hay más horas de trabajo hasta el reinicio del mié 4:00
+  const sv = savingState({ usage: weeklyAt(90, now), now: new Date(now), work: WORK });
+  assert.equal(sv.aheadPts, -10);
+  const later = "2026-12-09T05:00:00Z"; // mié 2:00 AR... sigue en 100 %
+  assert.equal(savingState({ usage: weeklyAt(90, later), now: new Date(later), work: WORK }).aheadPts, -10);
+});
+
+test("workHours: toma el horario de los ajustes y cae a lun a vie 9 a 18", async () => {
+  const { workHours } = await import("../lib/usage.mjs");
+  assert.deepEqual(workHours({}), { workdays: [1, 2, 3, 4, 5], openTime: "09:00", closeTime: "18:00" });
+  assert.deepEqual(workHours({ workdays: [1, 2], openTime: "10:30", closeTime: "19:00" }), { workdays: [1, 2], openTime: "10:30", closeTime: "19:00" });
+  assert.equal(workHours({ openTime: "xx" }).openTime, "09:00");
+});

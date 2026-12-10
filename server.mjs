@@ -57,7 +57,7 @@ import { keystore, setKeystore, createKeystore } from "./lib/keystore.mjs";
 import { soundLevel, soundRepeat, applyMute } from "./lib/sound.mjs";
 import { execFile } from "node:child_process";
 import { resolveClaudeBin, onRateLimitEvent, isTestServer } from "./lib/claude.mjs";
-import { parseRateLimitEvent, mergeUsage, weeklyAlertKey, usageSummary, usageView, dailyUsageSnapshot, usageDayLog, dailyUsageView, dailyBudgetPct, savingState, backgroundSettings } from "./lib/usage.mjs";
+import { parseRateLimitEvent, mergeUsage, weeklyAlertKey, usageSummary, usageView, dailyUsageSnapshot, usageDayLog, dailyUsageView, dailyBudgetPct, savingState, backgroundSettings, workHours } from "./lib/usage.mjs";
 import { showToast } from "./lib/notify.mjs";
 import { fiveHourSince, costSince } from "./public/hoy.js";
 import { readFollowups, writeFollowups, dueFollowups, markOverdue, followupCard, closeFollowupsFor, FOLLOWUP_ABOUT_MAX } from "./lib/followups.mjs";
@@ -603,7 +603,7 @@ const usageOpts = (state, settings) => ({ dailySnap: (state && state.usageDaily)
 
 /** Modo ahorro de ahora (lib/usage.mjs savingState): con el dato de uso viejo sigue la última decisión guardada. */
 function savingNow(settings, state, now = new Date()) {
-  return savingState({ usage: (state && state.usage) || null, now, setting: settings && settings.savingMode, prev: (state && state.saving) || null });
+  return savingState({ usage: (state && state.usage) || null, now, setting: settings && settings.savingMode, prev: (state && state.saving) || null, work: workHours(settings) });
 }
 /** Tope de despertares automáticos de hoy: el real, con el modo ahorro ya aplicado (la mitad). Es el que se muestra y el que corta. */
 function wakeMaxNow(settings, state, now = new Date()) {

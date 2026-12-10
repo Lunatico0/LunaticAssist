@@ -4,7 +4,7 @@ import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipbo
 import { ghostFor, tabComplete, createDrafts } from "/suggest.js";
 import * as T from "/lib/time.mjs";
 import { computePrep, describePrep } from "/lib/prep.mjs";
-import { usageView, usageSummary, savingState, savingText, staleText } from "/lib/usage.mjs";
+import { usageView, usageSummary, savingState, savingText, staleText, workHours } from "/lib/usage.mjs";
 import { MODEL_JOBS, RECOMMENDED_MODELS, modelFor } from "/lib/models.mjs";
 import * as H from "/hoy.js";
 import { paletteItems } from "/palette.js";
@@ -250,7 +250,7 @@ function usageMeter() {
  * la hora. prev es la última decisión que guardó el server (manda cuando el dato está viejo).
  */
 function savingUI() {
-  return savingState({ usage: S.usage, now: new Date(), setting: S.settings && S.settings.savingMode, prev: (S.saving && S.saving.decision) || null });
+  return savingState({ usage: S.usage, now: new Date(), setting: S.settings && S.settings.savingMode, prev: (S.saving && S.saving.decision) || null, work: workHours(S.settings) });
 }
 /** Chips del modo ahorro y del dato viejo, junto al medidor de uso. */
 function savingChips() {
@@ -3503,6 +3503,7 @@ const AJ_BODY = {
       })()}`;
   },
   chat(s) {
+        ${ajField("open", "Hora de inicio", ajInput("open", s.openTime || "09:00", { type: "time", mono: true }), "El modo ahorro mide tu ritmo semanal solo de esta hora a la de cierre, en tus días hábiles.", "fixed")}
     return `${ajHead("Chat", "Con qué IA hablás y qué pasa si se queda sin uso.")}
       <div class="aj-card"><div class="row between"><div><span class="strong">Proveedores de IA</span><p class="help">Claude, Gemini, Groq y las demás: el orden, las claves y qué pasa cuando una se queda sin uso.</p></div>${btn("Proveedores de IA", { variant: "glass", size: "sm", attrs: 'data-aj-sec="proveedores"' })}</div></div>`;
   },
@@ -3670,6 +3671,7 @@ function paintAj() {
     const err = $(`#${id}-e`, sc);
     el.setAttribute("aria-invalid", String(!p.ok));
     if (err) { err.hidden = p.ok; err.textContent = p.ok ? "" : p.error; }
+  on("open", (v) => v && save({ openTime: v }));
     if (p.ok) save({ [r.key]: p.value }, r.key === "dailyUsagePct" || r.key === "usageAlertPct");
   });
   const gf = $("#grp-form", sc);
