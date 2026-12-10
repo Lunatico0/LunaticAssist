@@ -604,6 +604,10 @@ const usageOpts = (state, settings) => ({ dailySnap: (state && state.usageDaily)
 function savingNow(settings, state, now = new Date()) {
   return savingState({ usage: (state && state.usage) || null, now, setting: settings && settings.savingMode, prev: (state && state.saving) || null });
 }
+/** Tope de despertares automáticos de hoy: el real, con el modo ahorro ya aplicado (la mitad). Es el que se muestra y el que corta. */
+function wakeMaxNow(settings, state, now = new Date()) {
+  return backgroundSettings(settings, savingNow(settings, state, now)).autoWakeDailyMax;
+}
 /** ¿Está prendido el modo ahorro ahora? Lo usan los trabajos que bajan de opus a sonnet (lib/models.mjs effectiveModel). */
 async function savingOn(settings) {
   const s = settings || (await getSettings());
@@ -641,7 +645,7 @@ async function statusPayload() {
     chatBusy: chatBusy(), claudeBin: Boolean(resolveClaudeBin()), log: jobLog.slice(-20),
     // Lo que muestra la UI nueva: el vivo (lo mismo que /api/agents), despertares, costo y uso de hoy.
     live: { alive: live.alive, name: live.stats.name },
-    wakes: { today: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, max: settings.autoWakeDailyMax },
+    wakes: { today: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, max: wakeMaxNow(settings, state, now) },
     costToday: await costTodayDetail(now, state.usage),
     // Costo en US$ de retomar una conversación fría (resumen y completa): la ayuda del compositor lo pasa a % con el ratio de 5 h.
     resumeEstimate: resumeEstimates(await allConversations()),
@@ -661,7 +665,7 @@ async function estadoData(now) {
   const todays = await Promise.all(convs.filter((c) => c.updatedAt && localDateKey(new Date(c.updatedAt)) === today).map((c) => getConversation(c.id)));
   return {
     assistant: assistantStatus(now, settings, state), liveAlive: live.alive,
-    wakes: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, wakesMax: settings.autoWakeDailyMax,
+    wakes: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, wakesMax: wakeMaxNow(settings, state, now),
     costToday: costToday(todays.filter(Boolean), now),
   };
 }
@@ -1580,7 +1584,7 @@ async function closingSummary(now = new Date()) {
     sessions,
     pending: { queue: openItems(queue, today), plan: todayPlanOpen(plan, today), inbox: inboxOpen(inbox) },
     costToday: costToday(convs, now),
-    wakes: { count: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, max: settings.autoWakeDailyMax },
+    wakes: { count: state.liveWakes && state.liveWakes.date === today ? state.liveWakes.count : 0, max: wakeMaxNow(settings, state, now) },
     notes: ((notes && notes.notes) || []).filter((n) => !n.doneAt),
   };
 }
@@ -2118,7 +2122,7 @@ const server = http.createServer(async (req, res) => {
       const projects = [...new Set([...tl.projects, ...extra.map((x) => x.fromProject)])].sort();
       const [st3, set3] = await Promise.all([getState(), getSettings()]);
       const wakes = st3.liveWakes && st3.liveWakes.date === localDateKey() ? st3.liveWakes.count : 0;
-      return json(res, 200, { ...tl, messages, projects, stats: scanner.stats, live: { ...live.stats, wakesToday: wakes, wakeMax: set3.autoWakeDailyMax, enabled: set3.liveChat !== false } });
+      return json(res, 200, { ...tl, messages, projects, stats: scanner.stats, live: { ...live.stats, wakesToday: wakes, wakeMax: wakeMaxNow(set3, st3), enabled: set3.liveChat !== false } });
     }
 
     // ----- ajustes -----
