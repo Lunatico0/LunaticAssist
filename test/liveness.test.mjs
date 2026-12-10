@@ -116,3 +116,29 @@ test("bug 4: una sesión nunca vista viva que lleva más de 12 h callada y sin p
   // viva: nunca
   assert.deepEqual(livenessActions([entry({ lastInAt: ago(60 * 13) })], new Set(["asistente ias"]), NOW, { seen }), { close: [], reopen: [] });
 });
+
+test("livenessActions: pedido a un nombre que nunca existió (sin respuesta, sin transcript, sin archivo) se cierra a los 10 min", () => {
+  const phantom = (min) => entry({ name: "VelaHair [8f2022]", lastInAt: null, lastOutAt: ago(min) });
+  const seen = new Set(), activity = {};
+  assert.deepEqual(livenessActions([phantom(9)], new Set(), NOW, { seen, activity }), { close: [], reopen: [] }, "dentro de los 10 min");
+  assert.deepEqual(livenessActions([phantom(11)], new Set(), NOW, { seen, activity }), { close: ["VelaHair [8f2022]"], reopen: [] });
+  assert.deepEqual(livenessActions([phantom(600)], new Set(), NOW, { seen }), { close: [], reopen: [] }, "sin dato de transcripts no se arriesga (queda la regla de 12 h)");
+  assert.deepEqual(livenessActions([phantom(11)], new Set(["vela hair [8f2022]"]), NOW, { seen, activity }), { close: ["VelaHair [8f2022]"], reopen: [] }, "otro nombre vivo no la salva");
+});
+
+test("livenessActions: nunca vista pero con transcript: cierra si el proceso no está y el transcript lleva callado más que la gracia", () => {
+  const e = entry({ name: "velahair-0912", lastInAt: ago(30), lastOutAt: ago(60) });
+  const act = (min) => ({ "velahair-0912": { mtimeMs: NOW - min * 60000, pendingTool: null } });
+  assert.deepEqual(livenessActions([e], new Set(), NOW, { seen: new Set(), activity: act(30) }), { close: ["velahair-0912"], reopen: [] });
+  assert.deepEqual(livenessActions([e], new Set(), NOW, { seen: new Set(), activity: act(1) }), { close: [], reopen: [] }, "el transcript se movió hace 1 min");
+  assert.deepEqual(livenessActions([e], new Set(["velahair-0912"]), NOW, { seen: new Set(), activity: act(300) }), { close: [], reopen: [] }, "viva pero quieta: no se cierra");
+});
+
+test("livenessActions: la sesión sin nombre '(8 hex)' está viva si algún sessionId vivo empieza así", () => {
+  const e = entry({ name: "codebypittana-asistente (f4773924)", lastInAt: ago(60 * 20), lastOutAt: null });
+  const live = new Set(["f4773924-5807-4118-82f2-2ec3bde96818"]);
+  assert.deepEqual(livenessActions([e], live, NOW, { seen: new Set(), activity: {} }), { close: [], reopen: [] });
+  assert.deepEqual(livenessActions([e], new Set(), NOW, { seen: new Set(), activity: {} }), { close: ["codebypittana-asistente (f4773924)"], reopen: [] }, "13 h callada y sin proceso: cierra");
+  const closed = entry({ name: e.name, closedAt: ago(5), closedBy: "auto" });
+  assert.deepEqual(livenessActions([closed], live, NOW), { close: [], reopen: [e.name] });
+});

@@ -16,9 +16,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot(port, extraEnv) {
   const data = mkdtempSync(path.join(tmpdir(), "asis-live-srv-"));
+  const transcripts = mkdtempSync(path.join(tmpdir(), "asis-live-tr-"));
   writeFileSync(path.join(data, "settings.json"), JSON.stringify({ active: true, workdays: [0, 1, 2, 3, 4, 5, 6], autoWakeDailyMax: 9 }));
   const server = spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
-    env: { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1", ...extraEnv }, stdio: "ignore", windowsHide: true,
+    env: { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1", ASISTENTE_TRANSCRIPTS: transcripts, ...extraEnv }, stdio: "ignore", windowsHide: true,
   });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 40; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* arranca */ } await sleep(150); }
