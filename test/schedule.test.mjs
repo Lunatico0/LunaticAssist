@@ -329,3 +329,14 @@ test("workFlowOn: encendido un dia habil; apagado por sin trabajo, inactivo, vac
 test("liveBlockReason: el modo personal se llama 'sin trabajo hoy'", () => {
   assert.equal(liveBlockReason(TUE, S(), { personalToday: "2026-11-17" }, { wakeOk: true, convId: "c1" }), "sin trabajo hoy");
 });
+
+test("bug 5: Cerrar por hoy de madrugada cierra el día de trabajo anterior, no el nuevo", () => {
+  // 2026-11-18 00:40 hora local (03:40Z): sigue siendo la jornada del 17
+  const c = applyClosingAnswer({}, "close", at("2026-11-18T03:40:00Z"));
+  assert.equal(c.date, "2026-11-17");
+  assert.equal(c.closedForToday, true);
+  // el día nuevo (mismo día calendario a las 09:00) no queda cerrado
+  assert.equal(assistantStatus(at("2026-11-18T12:00:00Z"), S(), { closing: c }).on, true);
+  // pasada la hora de corte ya es el día nuevo
+  assert.equal(applyClosingAnswer({}, "close", at("2026-11-18T12:00:00Z")).date, "2026-11-18");
+});
