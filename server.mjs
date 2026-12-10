@@ -19,7 +19,7 @@ import { localDateKey, localTime, zonedParts, addDays } from "./lib/time.mjs";
 import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs";
 import { TranscriptScanner } from "./lib/transcripts.mjs";
 import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
-import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction } from "./lib/chat.mjs";
+import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction, setColdSessions } from "./lib/chat.mjs";
 import { scanSpend, summarizeSpend, coldSessions } from "./lib/spend.mjs";
 import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_TEXT_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
 import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote } from "./lib/sessionturn.mjs";
@@ -1423,6 +1423,12 @@ function livenessTick({ graceMs } = {}) {
     const acts = livenessActions(Object.values(reg.sessions || {}), live, now.getTime(), { seen, ...(graceMs == null ? {} : { graceMs }) });
     for (const name of acts.close) { await closeSession(name, { by: "auto", now }); result.closed.push(name); }
     if (acts.reopen.length) { await recordSessions(acts.reopen.map((name) => ({ type: "reopen", name, at: now.toISOString() }))); result.reopened.push(...acts.reopen); }
+    // Sesiones frías (cache vencido y contexto grande): el chat las lee para no mandarles SendMessage.
+    // Si falla, la lista queda como estaba y lo de arriba no se toca.
+    try {
+      const liveFiles = files.filter((f) => liveSessions([f], procStarts).size > 0);
+      setColdSessions(coldSessions(liveFiles, await scanSpend({ projectsDir: claudeProjectsDir(), days: 7 }), now.getTime()));
+    } catch (e) { console.error("sesiones frías:", e.message || e); }
     return result;
   })().catch((e) => { console.error("liveness:", e.message || e); return { closed: [], reopened: [] }; }).finally(() => { livenessRunning = null; });
   return livenessRunning;

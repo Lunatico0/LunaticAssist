@@ -789,6 +789,26 @@ test("repairConversation: deja la conversación en una sesión nueva con el arra
   } finally { resetSessionFakes(); }
 });
 
+test("buildTurnPrompt: sesiones frías en una línea corta, solo con Claude y si hay", () => {
+  const cold = [
+    { name: "velago2", idleMin: 185, contextTokens: 180400 },
+    { name: "otra", idleMin: 70, contextTokens: 120000 },
+  ];
+  const base = { convId: "c1", text: "hola" };
+  const withCold = chat.buildTurnPrompt({ ...base, cold }).split("\n");
+  assert.equal(withCold[1], "[Sesiones frías: velago2 (3 h quieta, 180k de contexto), otra (1 h quieta, 120k de contexto)]");
+  assert.equal(withCold[2], "hola");
+  assert.ok(!chat.buildTurnPrompt({ ...base }).includes("Sesiones frías"));
+  assert.ok(!chat.buildTurnPrompt({ ...base, cold: [] }).includes("Sesiones frías"));
+  assert.ok(!chat.buildTurnPrompt({ ...base, cold, provider: "openai" }).includes("Sesiones frías"));
+});
+
+test("SESSIONS_HELP explica qué hacer con una sesión fría", () => {
+  assert.ok(chat.SESSIONS_HELP.includes("Sesiones frías"));
+  assert.ok(chat.SESSIONS_HELP.includes("session.open"));
+  assert.ok(!/[—–]/.test(chat.SESSIONS_HELP));
+});
+
 test("bug 2: runSessionTurn no devuelve ok (no gasta despertar) si la conversación desapareció y el resumen no se guardó", async () => {
   const { deleteConversation } = await import("../lib/store.mjs");
   const conv = await chat.newConversation();
