@@ -3542,10 +3542,393 @@ function vistaLocalCurrent() {
   const all = S.vista.local.items || [];
   return all.find((it) => it.url === S.vista.local.sel) || null;
 }
+// ---------- vista: pantalla Vista (rediseño: lista | visor | detalle) ----------
+// Tres columnas de vidrio. La lista junta todos los archivos que las sesiones guardaron y que se ven; el visor
+// los muestra aislados y deja volver a versiones anteriores; el detalle dice de dónde sale, cómo está en claude.ai
+// y guarda el historial de pedidos de ese archivo. Mirar no usa Claude; solo "Pedir" lo usa.
+const VB_RANGE_KEY = "asistente-vista-range";
+const VB_SEEN_KEY = "asistente-vista-seen-files";
+const VB = { range: null, q: "", files: [], loaded: false, err: null, sel: null, ver: null, code: false, size: "escritorio", vers: {}, panel: false, asking: false, draft: "", busy: false, seen: null };
+const vbDayKey = (v) => T.localDateKey(new Date(v));
+const vbTime = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }); };
+const vbSeenMap = () => {
+  if (VB.seen) return VB.seen;
+  try { const j = JSON.parse(store.get(VB_SEEN_KEY) || "{}"); VB.seen = j && typeof j === "object" ? j : {}; } catch { VB.seen = {}; }
+  return VB.seen;
+};
+const vbIsNew = (f) => {
+  if (f.missing) return false;
+  const legacy = vistaSeenAt();
+  const at = Math.max(vbSeenMap()[f.path.toLowerCase()] || 0, legacy || 0);
+  return at < f.mtimeMs;
+};
+function vbMarkSeen(files) {
+  const m = vbSeenMap();
+  for (const f of files) m[f.path.toLowerCase()] = Math.max(m[f.path.toLowerCase()] || 0, f.mtimeMs);
+  store.set(VB_SEEN_KEY, JSON.stringify(m));
+}
+function vbRange() {
+  if (!VB.range) { const r = store.get(VB_RANGE_KEY); VB.range = V.VIEW_RANGES.some((x) => x.id === r) ? r : V.DEFAULT_RANGE; }
+  return VB.range;
+}
+const vbAll = () => VB.files;
+function vbVisible() {
+  return V.filterFiles(VB.files, { range: vbRange(), q: VB.q, now: Date.now(), dayKey: vbDayKey });
+}
+function vbCurrent() {
+  const all = vbAll();
+  return all.find((f) => f.path === VB.sel) || vbVisible()[0] || null;
+}
+const vbDoc = (f) => (f ? VB.vers[f.path.toLowerCase()] || null : null);
+/** La versión que se está mirando: null es la última del archivo; si ya no está, la última guardada. */
+function vbEffVer(f) {
+  if (VB.ver !== null) return VB.ver;
+  if (f.missing) { const d = vbDoc(f); return d && d.latest ? d.latest : f.lastVersion || null; }
+  return null;
+}
+function vbSrc(f, ver, raw) {
+  const q = [];
+  if (ver !== null && ver !== undefined) q.push(`v=${ver}`);
+  if (raw) q.push("raw=1");
+  return q.length ? `${f.url}?${q.join("&")}` : f.url;
+}
+
 function renderVista(main) {
+  if (S.vista.tab === "local") {
+    document.body.dataset.fit = "1";
+    main.innerHTML = `<div class="vista-body" id="vista-root" data-mode="screen"></div>`;
+    mountVista($("#vista-root", main), null);
+    return;
+  }
   document.body.dataset.fit = "1";
-  main.innerHTML = `<div class="vista-body" id="vista-root" data-mode="screen"></div>`;
-  mountVista($("#vista-root", main), null);
+  vbRange();
+  main.innerHTML = `<div class="vb" id="vb-root" data-det="${VB.panel ? "open" : "closed"}">
+    <aside class="lg-glass colp vb-list" data-level="1" aria-label="Archivos para ver" id="vb-listcol">
+      <div class="vb-top">
+        <div class="vb-title"><h1 class="ptitle" id="vb-h">Vista</h1><span class="muted xs" id="vb-count" aria-live="polite"></span><span class="grow"></span>${btn("Marcar vistos", { variant: "ghost", size: "sm", icon: "check", attrs: "data-vb-seen" })}</div>
+        <div class="lg-input-wrap" data-has-adorn><span class="lg-input-adorn" aria-hidden="true">${icon("search", 16)}</span><input id="vb-q" class="lg-input" type="search" autocomplete="off" placeholder="Buscar archivo o proyecto" aria-label="Buscar archivos" value="${esc(VB.q)}"></div>
+        <div class="vb-rng">${segmented("vrange", V.VIEW_RANGES.map((r) => ({ value: r.id, label: r.label })), vbRange(), "Período", "sm")}${btn("Artifacts de esta PC", { variant: "ghost", size: "sm", icon: "external", attrs: "data-vb-local" })}</div>
+      </div>
+      <div class="sc vb-sc" id="vb-listbody"></div>
+      <p class="xs muted vb-foot">Aparecen solos cuando una sesión guarda algo que se ve. Mirarlos no usa Claude. Nube verde: se publica sola como artifact.</p>
+    </aside>
+    <section class="lg-glass colp vb-view" data-level="1" aria-label="Visor" id="vb-viewer"></section>
+    <aside class="lg-glass colp vb-det" data-level="1" aria-label="Detalle del archivo" id="vb-det"></aside></div>`;
+  main.onclick = vbClick;
+  main.oninput = (e) => {
+    if (e.target.id === "vb-q") { VB.q = e.target.value; vbPaintList(); }
+    if (e.target.id === "vb-text") VB.draft = e.target.value;
+  };
+  main.onkeydown = vbKey;
+  bindSegmented(main, "vrange", (v) => { VB.range = v; store.set(VB_RANGE_KEY, v); vbPaintList(); });
+  requestAnimationFrame(() => placeThumbs(main));
+  if (VB.loaded) { vbPaintList(); vbPaintViewer(); vbPaintDetail(); }
+  else { $("#vb-listbody").innerHTML = skeleton(5); $("#vb-viewer").innerHTML = `<div class="vb-none">${skeleton(4)}</div>`; }
+  vbRefresh();
+}
+async function vbLoad() {
+  try {
+    const data = await api("GET", "/api/vista?range=todo");
+    VB.files = (data.groups || []).flatMap((g) => g.files.map((f) => ({ ...f, mtimeMs: Date.parse(f.mtime), session: g.session, project: g.project || "", sessionState: g.state || null })))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    VB.err = null;
+  } catch (err) { VB.err = err.message; }
+  VB.loaded = true;
+}
+async function vbLoadVers(f) {
+  if (!f) return;
+  try {
+    const d = await api("GET", `/api/vista/versions?path=${encodeURIComponent(f.path)}`);
+    VB.vers[f.path.toLowerCase()] = d;
+  } catch { /* sin historial: la pantalla se arma igual */ }
+  const cur = vbCurrent();
+  if (!cur || cur.path !== f.path) return;
+  vbPaintViewer();
+  vbPaintReqs(); vbPaintSrc(); vbPaintArt();
+}
+/** Recarga la lista (SSE, reloj o al entrar) y repinta; el visor solo cambia si cambió lo que muestra. */
+async function vbRefresh() {
+  if (!$("#vb-root")) return;
+  await Promise.all([vbLoad(), loadArtifacts()]);
+  if (!$("#vb-root")) return;
+  vbPaintList();
+  const f = vbCurrent();
+  vbPaintViewer();
+  vbPaintDetail();
+  if (f) vbLoadVers(f);
+}
+function vbNewCount() { return V.filterFiles(VB.files, { range: vbRange(), q: "", now: Date.now(), dayKey: vbDayKey }).filter(vbIsNew).length; }
+const SYN_LABEL = { auto: "Artifact: se publica solo", manual: "Artifact: se publica a mano", none: "Sin publicar como artifact" };
+function vbSyn(f) {
+  if (f.kind !== "html") return `<span class="syn" data-s="none" aria-hidden="true"></span>`;
+  const l = vistaLink(f), s = l && l.url ? (l.mode === "auto" ? "auto" : "manual") : "none";
+  return `<span class="syn" data-s="${s}" role="img" aria-label="${esc(SYN_LABEL[s])}" title="${esc(SYN_LABEL[s])}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4 4 0 0 1-.6-7.96A5.5 5.5 0 0 1 17.3 9 4.5 4.5 0 0 1 17.5 18z"/>${s === "none" ? '<path d="M4 4l16 16"/>' : ""}</svg></span>`;
+}
+function vbPaintList() {
+  const host = $("#vb-listbody");
+  if (!host) return;
+  const top = host.scrollTop;
+  const cur = vbCurrent();
+  const files = vbVisible();
+  const n = vbNewCount();
+  const c = $("#vb-count");
+  if (c) c.textContent = n ? `${n} sin ver` : "";
+  const err = VB.err ? `<p class="xs muted vb-err">No pude leer la lista: ${esc(VB.err)}</p>` : "";
+  if (!files.length) {
+    host.innerHTML = err + (VB.q.trim()
+      ? empty("search", "No hay archivos con esa búsqueda.")
+      : empty("eye", "Ninguna sesión guardó algo que se vea todavía", "Cuando una sesión haga o cambie un html, svg, imagen, pdf, md o video, aparece acá."));
+    return;
+  }
+  const groups = V.groupByDay(files, { now: Date.now(), dayKey: vbDayKey });
+  host.innerHTML = err + groups.map((g) => `<h3 class="vgrp">${esc(g.label)}<span class="n">${g.files.length}</span></h3>${g.files.map((f) => {
+    const fresh = vbIsNew(f);
+    return `<button type="button" class="vit" data-vb-sel="${esc(f.path)}" aria-current="${Boolean(cur && cur.path === f.path)}">
+      <span class="vth" data-k="${esc(f.kind)}" aria-hidden="true">${esc(V.extLabel(f.name))}</span>
+      <span class="vtx"><span class="vnm">${esc(f.name)}${fresh ? `<i class="newdot" aria-hidden="true"></i><span class="sr-only"> (sin ver)</span>` : ""}</span>
+        <span class="vsub"><i class="pdot" style="background:${V.projectColor(f.project)}" aria-hidden="true"></i><span class="ellipsis">${esc(f.project || f.session)}</span><span class="vtm">${esc(vbTime(f.mtime))}</span></span></span>
+      ${vbSyn(f)}</button>`;
+  }).join("")}`).join("");
+  host.scrollTop = top;
+}
+const VB_SIZE = (id) => V.VIEW_SIZES.find((s) => s.id === id) || V.VIEW_SIZES[0];
+function vbStageHtml(f, ver, code) {
+  if (Number.isFinite(f.size) && f.size > V.VIEW_MAX_BYTES) {
+    return `<div class="vb-none"><div class="lg-empty"><span class="lg-empty-orb">${icon("alert")}</span><p class="lg-empty-title">Pesa más de 5 MB: no se muestra acá</p><p class="lg-empty-text">Es mejor verlo afuera.</p><a class="lg-btn lg-btn-glass" data-size="sm" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")}<span>Abrir afuera</span></a></div></div>`;
+  }
+  if (code) return `<pre class="code" id="vb-code" tabindex="0" aria-label="Código de ${esc(f.name)}">Cargando...</pre>`;
+  const frame = vistaFrameHtml(f, vbSrc(f, ver, false));
+  if (f.kind === "html") return `<div class="dev" id="vb-dev" style="width:${VB_SIZE(VB.size).width}">${frame}</div>`;
+  if (f.kind === "pdf" || f.kind === "md" || f.kind === "svg") return `<div class="paper">${frame}</div>`;
+  return `<div class="vb-media">${frame}</div>`;
+}
+function vbPaintViewer() {
+  const host = $("#vb-viewer");
+  if (!host) return;
+  const f = vbCurrent();
+  if (!f) { vistaWatchStop(); host.dataset.path = ""; host.dataset.key = ""; host.innerHTML = `<div class="vb-none">${empty("eye", "Elegí un archivo", "El visor lo muestra acá y lo recarga cuando la sesión lo cambia.")}</div>`; return; }
+  const doc = vbDoc(f), versions = (doc && doc.versions) || [];
+  const ver = vbEffVer(f);
+  const codeOk = V.canShowCode(f.kind), code = codeOk && VB.code;
+  const key = `${f.path}|${ver}|${code}|${f.size}`;
+  const shell = host.dataset.path === f.path && host.querySelector("#vb-stage");
+  if (!shell) {
+    vistaWatchStop();
+    host.dataset.path = f.path; host.dataset.key = "";
+    host.innerHTML = `<div class="vbar vb-bar">
+        <span class="vth" data-k="${esc(f.kind)}" aria-hidden="true">${esc(V.extLabel(f.name))}</span>
+        <div class="vb-tt"><h2 class="handle ellipsis" id="vb-name">${esc(f.name)}</h2><span class="mono xs muted ellipsis" title="${esc(f.path)}">${esc(f.path)}</span></div>
+        <div class="vb-act" id="vb-act"></div></div>
+      <div id="vb-oldbar"></div>
+      <div class="vb-stage" id="vb-stage"></div>
+      <div class="verbar" id="vb-verbar" role="group" aria-label="Versiones del archivo"></div>`;
+    vbWatchStart(f);
+  }
+  const act = $("#vb-act", host);
+  act.innerHTML = `${V.hasWidths(f.kind) ? segmented("vsize", V.VIEW_SIZES.map((s) => ({ value: s.id, label: s.label })), VB.size, "Ancho del visor", "sm") : ""}
+    ${codeOk ? btn(code ? "Ver como se ve" : "Ver código", { variant: "glass", size: "sm", icon: code ? "eye" : "list", attrs: `data-vb-code aria-pressed="${code}"` }) : ""}
+    ${btn("Abrir afuera", { variant: "glass", size: "sm", icon: "external", attrs: "data-vb-open" })}
+    ${btn("Detalle", { variant: "glass", size: "sm", icon: "sidebar", attrs: "data-vb-det aria-controls=\"vb-det\"" })}`;
+  bindSegmented(act, "vsize", (v) => { VB.size = v; const d = $("#vb-dev"); if (d) d.style.width = VB_SIZE(v).width; });
+  requestAnimationFrame(() => placeThumbs(act));
+  // Barra de versión vieja y de archivo borrado.
+  const strip = V.versionStrip(versions, { current: VB.ver, time: vbTime });
+  const last = versions.length ? versions[versions.length - 1].v : null;
+  const seenV = versions.find((x) => x.v === (VB.ver !== null ? VB.ver : ver));
+  const old = $("#vb-oldbar", host);
+  if (f.missing) old.innerHTML = `<div class="oldbar" role="status" data-tone="warn"><span>El archivo ya no está: la última versión guardada es la v${esc(last || f.lastVersion || "?")}</span></div>`;
+  else if (strip.old && seenV) old.innerHTML = `<div class="oldbar" role="status"><span>Estás viendo <b>v${seenV.v}</b>, de las ${esc(vbTime(seenV.at))}. El archivo ya cambió después.</span>${btn("Ver la última", { variant: "glass", size: "sm", attrs: "data-vb-ver=\"latest\"" })}</div>`;
+  else old.innerHTML = "";
+  const vb = $("#vb-verbar", host);
+  vb.innerHTML = `<div class="vchips">${strip.items.map((it) => `<button type="button" class="vchip" data-vb-ver="${it.v === null ? "latest" : it.v}" aria-pressed="${it.pressed}">${esc(it.label)}</button>`).join("")}</div><span class="xs muted vnote">${esc(strip.note)}</span>`;
+  if (host.dataset.key !== key) {
+    host.dataset.key = key;
+    $("#vb-stage", host).innerHTML = vbStageHtml(f, ver, code);
+    if (code) vbLoadCode(f, ver);
+  }
+}
+async function vbLoadCode(f, ver) {
+  try {
+    const res = await fetch(vbSrc(f, ver, true), { cache: "no-store" });
+    if (!res.ok) throw new Error(`Error ${res.status}`);
+    const text = await res.text();
+    const pre = $("#vb-code");
+    if (pre && $("#vb-viewer").dataset.path === f.path) pre.textContent = text;
+  } catch (err) { const pre = $("#vb-code"); if (pre) pre.textContent = `No pude leer el código: ${err.message}`; }
+}
+/** Recarga en vivo: cuando el archivo cambia se recarga el marco (si miro la última) y se pide la versión nueva. */
+function vbWatchStart(f) {
+  const url = V.watchUrl(f.url);
+  if (!url || typeof EventSource === "undefined") return;
+  const es = new EventSource(url);
+  S.vista.es = es;
+  es.onmessage = async (m) => {
+    let ev; try { ev = JSON.parse(m.data); } catch { return; }
+    if (ev.type !== "change") return;
+    const cur = vbCurrent();
+    if (!cur || cur.path !== f.path) { vistaWatchStop(); return; }
+    if (VB.ver === null) {
+      if (VB.code) vbLoadCode(f, null);
+      else { const el = $("iframe, img, video", $("#vb-stage")); if (el) el.src = `${f.url}?t=${Date.now()}`; }
+    }
+    vbLoad().then(() => { vbPaintList(); vbLoadVers(vbCurrent()); });
+  };
+}
+function vbPaintDetail() {
+  const host = $("#vb-det");
+  if (!host) return;
+  const f = vbCurrent();
+  if (!f) { host.innerHTML = `<div class="vb-dh"><h2 class="ptitle">Detalle</h2>${btn("Cerrar", { variant: "ghost", size: "sm", icon: "x", attrs: "data-vb-detclose" })}</div><div class="vb-none">${empty("info", "Sin archivo elegido")}</div>`; return; }
+  if (host.dataset.path !== f.path) {
+    host.dataset.path = f.path;
+    host.innerHTML = `<div class="vb-dh"><h2 class="ptitle">Detalle</h2>${btn("Cerrar", { variant: "ghost", size: "sm", icon: "x", attrs: "data-vb-detclose" })}</div>
+      <div class="sc vb-dsc">
+        <section class="blk"><h3 class="eyebrow">De dónde sale</h3><dl class="kv" id="vb-src"></dl></section>
+        <section class="blk"><h3 class="eyebrow">Artifact en claude.ai</h3><div id="vb-art"></div></section>
+        <section class="blk"><h3 class="eyebrow">Tus pedidos</h3><div id="vb-reqs" class="vreqs"></div></section>
+        <section class="blk vb-askblk"><h3 class="eyebrow"><label for="vb-text">Pedir un cambio</label></h3>
+          <textarea id="vb-text" class="lg-input" rows="4" placeholder="${esc(V.askExample(f.kind))}">${esc(VB.draft)}</textarea>
+          <p class="xs muted" id="vb-askto"></p>
+          <div class="vb-askrow"><span class="tagc" data-t="claude">Usa Claude</span><span class="grow"></span><span id="vb-askbtn"></span></div></section>
+      </div>`;
+  }
+  const to = $("#vb-askto");
+  to.textContent = `Va a ${f.session} con la ruta del archivo.`;
+  const b = $("#vb-askbtn");
+  b.innerHTML = btn(VB.asking ? "Pidiendo" : "Pedir", { variant: "primary", icon: "send", busy: VB.asking, attrs: `data-vb-ask${VB.asking || f.missing ? " disabled" : ""}` });
+  const ta = $("#vb-text");
+  ta.disabled = VB.asking;
+  vbPaintSrc(); vbPaintArt(); vbPaintReqs();
+}
+function vbPaintSrc() {
+  const dl = $("#vb-src"), f = vbCurrent();
+  if (!dl || !f) return;
+  const doc = vbDoc(f), versions = (doc && doc.versions) || [];
+  const last = versions.length ? versions[versions.length - 1].v : null;
+  const sess = `<span class="sd" data-s="${esc(f.sessionState === "cerrada" ? "closed" : f.sessionState === "te necesita" ? "need" : "working")}" aria-hidden="true"></span> ${esc(f.session)} <span class="muted">${esc(V.sessionState(f.sessionState))}</span>`;
+  const html = `<dt>Sesión</dt><dd>${sess}</dd><dt>Proyecto</dt><dd>${esc(f.project || "Sin proyecto")}</dd><dt>Guardado</dt><dd>${esc(vbTime(f.mtime))}${last ? ` · v${last}` : ""}</dd><dt>Tamaño</dt><dd>${esc(V.fmtSize(f.size) || "sin dato")}</dd>`;
+  if (dl.dataset.html !== html) { dl.dataset.html = html; dl.innerHTML = html; }
+}
+function vbPaintArt() {
+  const host = $("#vb-art"), f = vbCurrent();
+  if (!host || !f) return;
+  if (f.kind !== "html") { host.innerHTML = `<p class="xs muted">Solo un HTML se publica como artifact.</p>`; return; }
+  const link = vistaLink(f), doc = vbDoc(f), versions = (doc && doc.versions) || [];
+  const latest = doc && doc.latest ? doc.latest : 1;
+  const busy = VB.busy;
+  const st = V.artifactState({ link: busy && !(link && link.url) ? { pending: true } : link, latest, publishedV: V.publishedVersion(versions, link), none: Boolean(link && link.none), when: link && link.lastPublishedAt ? vbTime(link.lastPublishedAt) : null });
+  const held = link && link.url ? V.autoHeldText(S.vista.art.autoHeld, link.mode) : null;
+  const sw = st.switch ? `<div class="vsw"><button type="button" class="switch" role="switch" aria-checked="${st.switch.on}" aria-labelledby="vb-swl" data-vb-switch${busy ? " disabled" : ""}></button><span id="vb-swl">Publicar solo cada vez que cambie</span></div>` : "";
+  const acts = st.actions.map((a) => {
+    if (a === "publish") return btn("Publicar como artifact", { variant: "glass", size: "sm", icon: "send", attrs: `data-vb-publish${busy ? " disabled" : ""}` });
+    if (a === "upload") return btn(st.uploadLabel || "Subir ahora", { variant: "primary", size: "sm", icon: "refresh", attrs: `data-vb-upload${busy ? " disabled" : ""}` });
+    if (a === "copy") return btn("Copiar enlace", { variant: "ghost", size: "sm", icon: "copy", attrs: "data-vb-copy" });
+    if (a === "open" && link && link.url) return `<a class="lg-btn lg-btn-ghost" data-size="sm" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">${icon("external")}<span>Abrir artifact</span></a>`;
+    return "";
+  }).join("");
+  const err = S.vista.art.error ? `<p class="xs muted">No pude leer los artifacts: ${esc(S.vista.art.error)}</p>` : "";
+  const html = `<div class="vart" data-k="${st.key}">${chip(st.tone === "ok" ? "success" : st.tone === "warn" ? "warning" : st.tone, st.label, { live: st.key === "uploading" })}<p class="xs muted">${esc(st.detail)}</p>${held ? `<p class="xs muted">${esc(held)}</p>` : ""}${sw}${acts ? `<div class="vart-a">${acts}</div>` : ""}${err}</div>`;
+  if (host.dataset.html !== html) { host.dataset.html = html; host.innerHTML = html; }
+}
+function vbPaintReqs() {
+  const host = $("#vb-reqs"), f = vbCurrent();
+  if (!host || !f) return;
+  const doc = vbDoc(f), asks = (doc && doc.asks) || [];
+  if (!asks.length) { host.innerHTML = `<p class="xs muted">Todavía no le pediste cambios a este archivo.</p>`; return; }
+  host.innerHTML = asks.map((a) => {
+    const done = Boolean(a.doneAt);
+    const line = done ? `${vbTime(a.doneAt)}${a.version ? ` · quedó en la v${a.version}` : ""}` : `${vbTime(a.at)} · esperando a ${a.session || f.session}`;
+    return `<article class="req" data-done="${done}">${chip(done ? "success" : "warning", done ? "Hecho" : "En curso")}<p class="rq">${esc(a.text)}</p><p class="xs muted">${esc(line)}</p></article>`;
+  }).join("");
+}
+async function vbArtifact(url, body, okText) {
+  const f = vbCurrent();
+  if (!f || VB.busy) return;
+  VB.busy = true; vbPaintArt();
+  try { await api("POST", url, body); if (okText) toast(okText, "success"); }
+  catch (err) { toast(err.message, "danger"); }
+  VB.busy = false;
+  await loadArtifacts();
+  vbPaintArt(); vbPaintList();
+}
+async function vbAsk() {
+  const f = vbCurrent(), ta = $("#vb-text");
+  if (!f || !ta || VB.asking || f.missing) return;
+  const text = ta.value.trim();
+  if (!text) { ta.focus(); return; }
+  VB.asking = true; VB.draft = "";
+  ta.value = ""; vbPaintDetail();
+  let failed = null;
+  try {
+    const res = await fetch("/api/vista/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: f.session, path: f.path, text }) });
+    await drainChatStream(res, () => toast(V.sentToast(f.session), "success"));
+  } catch (err) { failed = err; }
+  VB.asking = false;
+  if (failed) { VB.draft = text; toast(failed.message, "danger"); }
+  if ($("#vb-root")) { const n = $("#vb-text"); if (n) { n.value = VB.draft; n.focus(); } vbPaintDetail(); await vbLoadVers(f); }
+  await afterChatAsk();
+}
+function vbSelect(path) {
+  const f = vbAll().find((x) => x.path === path);
+  if (!f) return;
+  VB.sel = path; VB.ver = null; VB.code = false; VB.size = "escritorio";
+  vbMarkSeen([f]);
+  vbPaintList(); vbPaintViewer(); vbPaintDetail();
+  vbLoadVers(f);
+}
+function vbSetDetail(open) {
+  VB.panel = open;
+  const r = $("#vb-root");
+  if (r) r.dataset.det = open ? "open" : "closed";
+  if (open) { const x = $("[data-vb-detclose]"); if (x) x.focus(); }
+}
+function vbClick(e) {
+  const t = e.target;
+  const sel = t.closest("[data-vb-sel]");
+  if (sel) return vbSelect(sel.dataset.vbSel);
+  if (t.closest("[data-vb-seen]")) { vbMarkSeen(vbVisible()); store.set(VISTA_SEEN_KEY, String(Date.now())); vbPaintList(); return; }
+  if (t.closest("[data-vb-local]")) { S.vista.tab = "local"; vistaWatchStop(); render(); return; }
+  if (t.closest("[data-vb-det]")) return vbSetDetail(true);
+  if (t.closest("[data-vb-detclose]")) return vbSetDetail(false);
+  const ver = t.closest("[data-vb-ver]");
+  if (ver) { VB.ver = ver.dataset.vbVer === "latest" ? null : Number(ver.dataset.vbVer); vbPaintViewer(); return; }
+  if (t.closest("[data-vb-code]")) { VB.code = !VB.code; vbPaintViewer(); return; }
+  const f = vbCurrent();
+  if (f && t.closest("[data-vb-open]")) { window.open(vbSrc(f, vbEffVer(f), false), "_blank", "noopener"); return; }
+  if (t.closest("[data-vb-ask]")) return vbAsk();
+  if (!f) return;
+  if (t.closest("[data-vb-publish]")) return vbArtifact("/api/vista/artifact", { path: f.path, session: f.session }, `Le pedí a ${f.session} que lo publique como artifact`);
+  if (t.closest("[data-vb-upload]")) return vbArtifact("/api/vista/artifact/sync", { path: f.path }, `Le pedí a ${f.session} que suba la versión nueva`);
+  if (t.closest("[data-vb-copy]")) { const l = vistaLink(f); if (l && l.url) copy(l.url).then(() => toast("Enlace copiado", "success")); return; }
+  const sw = t.closest("[data-vb-switch]");
+  if (sw) {
+    const link = vistaLink(f), on = sw.getAttribute("aria-checked") !== "true";
+    if (!link || !link.url) return vbArtifact("/api/vista/artifact", { path: f.path, session: f.session }, `Le pedí a ${f.session} que lo publique como artifact`);
+    return vbSwitch(f, link, on);
+  }
+}
+/** El interruptor: cambia el modo y, si el artifact estaba atrasado, lo sube ya. */
+async function vbSwitch(f, link, on) {
+  if (VB.busy) return;
+  VB.busy = true; vbPaintArt();
+  try {
+    await api("POST", "/api/vista/artifact/mode", { path: f.path, mode: on ? "auto" : "manual" });
+    if (on && (link.dirty || link.status === "conflict" || link.status === "error")) await api("POST", "/api/vista/artifact/sync", { path: f.path });
+  } catch (err) { toast(err.message, "danger"); }
+  VB.busy = false;
+  await loadArtifacts();
+  vbPaintArt(); vbPaintList();
+}
+function vbKey(e) {
+  if (e.target.id === "vb-text" && e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); vbAsk(); return; }
+  if (e.key === "Escape" && VB.panel && window.innerWidth < 1280) { vbSetDetail(false); return; }
+  const it = e.target.closest && e.target.closest(".vit");
+  if (it && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    const items = $(".vit", $("#vb-listbody")), i = items.indexOf(it);
+    const next = items[i + (e.key === "ArrowDown" ? 1 : -1)];
+    e.preventDefault();
+    if (next) next.focus();
+  }
 }
 /** Arma Vista en root. session: la de la pestaña de Sesiones (filtra) o null (la pantalla, todas). */
 function mountVista(root, session) {
@@ -3577,7 +3960,7 @@ function mountVista(root, session) {
   root.addEventListener("keydown", (e) => {
     if (e.target.id === "vista-ask" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopPropagation(); vistaAsk(); }
   });
-  if (showTabs) { bindSegmented(root, "vtab", (v) => { S.vista.tab = v; mountVista(root, session); }); requestAnimationFrame(() => placeThumbs(root)); }
+  if (showTabs) { bindSegmented(root, "vtab", (v) => { S.vista.tab = v; if (v === "hoy" && root.dataset.mode === "screen") { vistaWatchStop(); render(); return; } mountVista(root, session); }); requestAnimationFrame(() => placeThumbs(root)); }
   // Mutuamente excluyente: la pestaña Artifacts pinta su propia lista y su propio visor, nunca los de Hoy.
   if (tab === "local") {
     paintVistaLocalList();
@@ -3856,7 +4239,7 @@ function vistaWatchStart(f) {
     if (!stage || $("#vista-viewer").dataset.path !== f.path) { vistaWatchStop(); return; }
     if (S.vista.code) { vistaLoadCode(f); return; }
     const el = $("iframe, img, video", stage);
-    if (el) el.src = `${f.url}?v=${Date.now()}`;
+    if (el) el.src = `${f.url}?t=${Date.now()}`;
   };
 }
 function vistaWatchStop() {
@@ -4669,14 +5052,17 @@ function connectEvents() {
       if (S.route === "sesiones") await refreshSesiones();
       else { await loadSessions(); if (onHoy()) paintLeft(); }
       if ($("#vista-list")) await refreshVista();
+      if ($("#vb-root")) await vbRefresh();
     }
-    else if (ev.type === "agent-reply") {
-      // Una sesión contestó, quizás con "files" para ver (6.1).
+    else if (ev.type === "agent-reply" || ev.type === "vista") {
+      // Una sesión contestó, quizás con "files" para ver (6.1); o cambió el historial de pedidos de un archivo.
       if ($("#vista-list")) await refreshVista();
+      if ($("#vb-root")) await vbRefresh();
     }
     else if (ev.type === "artifacts") {
       // 6.2: cambió el estado de un enlace (pedido, respuesta, cambios). Solo se repinta la fila.
       if ($("#vista-viewer")) { await loadArtifacts(); paintVistaSync(); }
+      if ($("#vb-root")) { await loadArtifacts(); vbPaintArt(); vbPaintList(); }
     }
     else if (ev.type === "novedad") {
       S.novedades = S.novedades || { items: [] };
@@ -4814,7 +5200,7 @@ setInterval(async () => {
 setInterval(() => { if (S.route === "calendario" && !document.hidden) tickNowLine(); }, 30000);
 setInterval(async () => {
   if (S.off || document.hidden || !["agentes", "sesiones", "vista"].includes(S.route)) return;
-  if (S.route === "vista") { await refreshVista(); return; }
+  if (S.route === "vista") { if ($("#vb-root")) await vbRefresh(); else await refreshVista(); return; }
   if (S.route === "sesiones") { if (!S.ses.asking) await refreshSesiones(); if ($("#vista-root")) await refreshVista(); return; }
   await loadAgents();
   if (S.route === "agentes") { const y = window.scrollY; render(); window.scrollTo({ top: y }); }

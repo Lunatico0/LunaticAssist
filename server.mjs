@@ -3,7 +3,7 @@
 // y el scheduler interno. Lo personal (nombre, zona, carpetas) sale de profile.json.
 import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { existsSync, createReadStream } from "node:fs";
+import { existsSync, createReadStream, statSync } from "node:fs";
 import path from "node:path";
 import {
   ROOT, readJson, writeJsonAtomic, getSettings, saveSettings, getState, updateState,
@@ -69,7 +69,8 @@ import { makeRunner, createGitWatch, sessionChanges, createTtlCache, watchedRepo
 import { ghFetch, ghChanges, nextGhDoc, ghForSession, readGh, writeGh } from "./lib/ghwatch.mjs";
 import { getProfile, publicProfile } from "./lib/profile.mjs";
 import { stuckCandidate, stuckCheck, stuckCard, needsStuckCard, folderActivityMs, focusTerminal, remindStuck } from "./lib/stuck.mjs";
-import { resolveView, resolveLocalArtifact, resolveAbsolute, contentTypeOf, cspFor, parseRange, isRawable, vistaToday, scanViewable, markdownPage, changeRequestText, createWatchHub, viewKind, withHiddenFix, VIEW_PREFIX, VIEW_WATCH_PREFIX } from "./lib/view.mjs";
+import { resolveView, resolveViewLexical, resolveLocalArtifact, resolveAbsolute, contentTypeOf, cspFor, parseRange, isRawable, vistaToday, scanViewable, markdownPage, changeRequestText, createWatchHub, viewKind, withHiddenFix, VIEW_PREFIX, VIEW_WATCH_PREFIX } from "./lib/view.mjs";
+import { saveVersion, listVersions, versionFile, addAsk, closeAsksByReply, closeAsksByChange, asksFor } from "./lib/vistastore.mjs";
 import { createArtifactSync, artifactHash, artifactRequestText, ARTIFACTS_FILE, ARTIFACT_TICK_MS } from "./lib/artifacts.mjs";
 import { LocalArtifactIndex, claudeProjectsRoot, lastUrlSegment, localArtifactLink, localArtifactCandidates, LOCAL_VIEW_PREFIX, LOCAL_WATCH_PREFIX } from "./lib/localartifacts.mjs";
 import { createRecipeStore, recipeCommand, buildRecipeMessage, recipeChatText, findRecipe, fillRecipe, recipeForPalette, recipesFor, holeDefaults, RECIPES_FILE } from "./lib/recipes.mjs";
@@ -1064,16 +1065,62 @@ const VIEW_MD_RENDER_MAX = 2_000_000;
 // Un vigía por carpeta mirada, compartido por las pestañas que miran; se cierra sin nadie.
 const viewHub = createWatchHub();
 /** Lo de hoy para Vista: los "files" de las respuestas de hoy y lo nuevo de git de cada sesión. */
-async function vistaListing(session) {
+async function vistaListing(session, range = "hoy") {
   const [agentInbox, sessions] = await Promise.all([readJson("agent-inbox.json"), sessionsWithGit()]);
   const withFiles = sessions.map((s) => {
     const g = s.git || {};
-    return { name: s.name, project: s.project, viewFiles: [...(g.viewFiles || []), ...(g.viewDirs || []).flatMap((d) => scanViewable(d))] };
+    return { name: s.name, project: s.project, state: s.state, viewFiles: [...(g.viewFiles || []), ...(g.viewDirs || []).flatMap((d) => scanViewable(d))] };
   });
-  return vistaToday({
+  const out = vistaToday({
     inbox: (agentInbox && agentInbox.items) || [], sessions: withFiles, session: session || null,
     today: localDateKey(), dayKey: (v) => localDateKey(new Date(v)),
+    range, versionsOf: (f) => listVersions({ dir: VERSIONS_DIR, file: f }),
   });
+  // Cada vez que se mira la lista, lo que cambió desde la última vez queda guardado como versión.
+  for (const g of out.groups) for (const f of g.files) if (!f.missing) captureVersion(f.path);
+  return out;
+}
+// ---------- Vista: versiones y pedidos por archivo (5 y 6.3) ----------
+const VERSIONS_DIR = path.join(DATA_DIR, "vista-versions");
+const ASKS_FILE = "vista-asks.json";
+const versionSig = new Map(); // ruta en minúsculas -> "mtimeMs:tamaño" de lo último que se miró
+let asksChain = Promise.resolve();
+/** Lee, cambia y guarda data/vista-asks.json en fila: fn(lista) -> { asks, ... }; devuelve lo que devuelva fn. */
+function updateAsks(fn) {
+  const run = asksChain.then(async () => {
+    const doc = await readJson(ASKS_FILE, { asks: [] });
+    const list = Array.isArray(doc && doc.asks) ? doc.asks : [];
+    const r = await fn(list);
+    if (r && r.asks && r.asks !== list) await writeJsonAtomic(ASKS_FILE, { asks: r.asks });
+    return r;
+  });
+  asksChain = run.catch(() => {});
+  return run;
+}
+const lastVersionOf = (file) => { const vs = listVersions({ dir: VERSIONS_DIR, file }); return vs.length ? vs[vs.length - 1].v : null; };
+/**
+ * Guarda una versión si el archivo cambió desde la última vez que se miró (firma de fecha y tamaño;
+ * force se salta la firma). Si guardó, los pedidos en curso anteriores a ese cambio pasan a Hecho.
+ * Se llama al armar la lista, al pedir las versiones, cuando una respuesta trae files, con el vigía
+ * de un archivo enlazado a artifact y con el vigía de la pestaña que lo mira.
+ */
+function captureVersion(file, { force = false } = {}) {
+  try {
+    const st = statSync(file);
+    if (!st.isFile()) return null;
+    const k = path.win32.resolve(file).toLowerCase();
+    const sig = `${st.mtimeMs}:${st.size}`;
+    if (!force && versionSig.get(k) === sig) return null;
+    versionSig.set(k, sig);
+    const at = Math.round(st.mtimeMs);
+    const r = saveVersion({ dir: VERSIONS_DIR, file, now: at });
+    if (r.saved) {
+      updateAsks((list) => closeAsksByChange(list, { path: file, at, version: r.v }))
+        .then((x) => { if (x && x.closed) broadcast({ type: "vista" }); })
+        .catch((e) => console.error("pedidos de Vista:", e.message || e));
+    }
+    return r;
+  } catch (e) { console.error("versiones de Vista:", e.message || e); return null; }
 }
 /**
  * GET /api/view/<raíz>/<ruta>: el archivo tal cual, con su tipo por extensión. La ruta es la CRUDA
@@ -1114,6 +1161,16 @@ async function serveResolved(req, res, r, query) {
   stream.pipe(res);
 }
 async function serveView(req, res, rawPath, query) {
+  // ?v=n: la copia guardada de esa versión (sigue sirviéndose aunque el archivo ya no esté).
+  if (query.has("v")) {
+    const v = query.get("v");
+    if (!/^\d{1,6}$/.test(v)) return json(res, 400, { error: "La versión tiene que ser un número." });
+    const lex = resolveViewLexical(rawPath);
+    if (lex.status !== 200) return json(res, lex.status, { error: lex.error });
+    const vf = versionFile({ dir: VERSIONS_DIR, file: lex.file, v: Number(v) });
+    if (!vf) return json(res, 404, { error: "Esa versión no está guardada." });
+    return serveResolved(req, res, { status: 200, file: vf, size: statSync(vf).size }, query);
+  }
   const r = resolveView(rawPath);
   if (r.status !== 200) return json(res, r.status, { error: r.error });
   return serveResolved(req, res, r, query);
@@ -1125,17 +1182,17 @@ async function serveLocalArtifact(req, res, rawPath, query) {
   return serveResolved(req, res, r, query);
 }
 /** Avisa por SSE cuando cambia el archivo resuelto o su carpeta (recarga en vivo). */
-function serveWatch(req, res, r) {
+function serveWatch(req, res, r, onChange = null) {
   if (r.status !== 200) return json(res, r.status, { error: r.error });
   res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", Connection: "keep-alive" });
   res.write(`retry: 3000\n\ndata: ${JSON.stringify({ type: "hello" })}\n\n`);
-  const off = viewHub.subscribe(r.file, () => { try { res.write(`data: ${JSON.stringify({ type: "change", at: new Date().toISOString() })}\n\n`); } catch { /* cerrado */ } });
+  const off = viewHub.subscribe(r.file, () => { try { if (onChange) onChange(r.file); } catch { /* no frena el aviso */ } try { res.write(`data: ${JSON.stringify({ type: "change", at: new Date().toISOString() })}\n\n`); } catch { /* cerrado */ } });
   const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* cerrado */ } }, 25000);
   req.on("close", () => { clearInterval(ping); off(); });
 }
 /** GET /api/vista/watch/<raíz>/<ruta>: avisa por SSE cuando cambia el archivo o su carpeta (recarga en vivo). */
 function serveViewWatch(req, res, rawPath) {
-  serveWatch(req, res, resolveView(rawPath, { prefix: VIEW_WATCH_PREFIX }));
+  serveWatch(req, res, resolveView(rawPath, { prefix: VIEW_WATCH_PREFIX }), (f) => captureVersion(f));
 }
 /** GET /api/vista/local-watch/<id>/<ruta>: igual que serveViewWatch, para un artifact local. */
 function serveLocalArtifactWatch(req, res, rawPath) {
@@ -1185,7 +1242,7 @@ const artifactSync = createArtifactSync({
   ownerAlive: artifactOwnerAlive,
   requestText: async (link, resources) => artifactRequestText({ file: link.path, resources, url: link.url, convId: await resolveConv(null) }),
   send: async ({ link, text }) => headlessChatSend(await resolveConv(null), recipeChatText(link.session, text)),
-  watch: (file, cb) => viewHub.subscribe(file, cb),
+  watch: (file, cb) => viewHub.subscribe(file, () => { captureVersion(file); cb(); }),
   onChange: () => broadcast({ type: "artifacts" }),
 });
 // null si cargó; el error si data/artifacts.json está roto.
@@ -1514,6 +1571,16 @@ async function resolveConv(preferred) {
   return list.length ? list[0].id : (await newConversation()).id;
 }
 /** Guarda una respuesta (de la API o importada de los transcripts) y avisa. Devuelve { duplicate, item }. */
+/** Una respuesta de sesión: guarda las versiones de sus files y cierra los pedidos de Vista que contesta ([Vista]). */
+async function vistaReplied(item) {
+  const files = [];
+  for (const f of Array.isArray(item.files) ? item.files : []) {
+    const r = resolveAbsolute(f);
+    if (r.status === 200) { captureVersion(r.file, { force: true }); files.push(r.file); }
+  }
+  const out = await updateAsks((list) => closeAsksByReply(list, { session: item.from, text: item.text, files, at: Date.now(), versionOf: lastVersionOf }));
+  if (out && out.closed) broadcast({ type: "vista" });
+}
 async function receiveReply(reply, source, preferredConv) {
   const now = new Date();
   let dup = false, item = null;
@@ -1527,6 +1594,7 @@ async function receiveReply(reply, source, preferredConv) {
   if (dup) { await artifactReplied(reply, true); return { duplicate: true }; }
   // Lo que sigue no puede impedir que la respuesta llegue al chat: cada paso falla solo.
   await artifactReplied(item, false).catch((e) => console.error("artifact:", e));
+  await vistaReplied(item).catch((e) => console.error("pedidos de Vista:", e));
   const sdoc = await recordSessions([{ type: "in", name: item.from, project: item.project, at: item.at, summary: item.title || null, text: item.text }]).catch((e) => console.error("sesiones:", e));
   // La sesión contestó: git en su carpeta (3.2), sin esperar. gh queda para la vuelta de 5 minutos.
   const sent = sdoc && sdoc.sessions && sdoc.sessions[sessionKey(item.from)];
@@ -2490,7 +2558,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ----- Vista (6.1) -----
-    if (m === "GET" && pathname === "/api/vista") return json(res, 200, await vistaListing(String(url.searchParams.get("session") || "").trim()));
+    if (m === "GET" && pathname === "/api/vista") return json(res, 200, await vistaListing(String(url.searchParams.get("session") || "").trim(), url.searchParams.get("range") === "todo" ? "todo" : "hoy"));
+    // Las versiones guardadas de un archivo (la más vieja primero) y sus pedidos de cambio (el más nuevo primero).
+    if (m === "GET" && pathname === "/api/vista/versions") {
+      const file = String(url.searchParams.get("path") || "");
+      if (!file) return json(res, 400, { error: "Falta path." });
+      if (!/^[a-zA-Z]:[\\/]/.test(file)) return json(res, 400, { error: "path tiene que ser una ruta absoluta." });
+      const r = resolveAbsolute(file);
+      if (r.status === 200) captureVersion(r.file, { force: true });
+      else if (r.status !== 404) return json(res, r.status, { error: r.error });
+      const full = r.status === 200 ? r.file : path.win32.resolve(file);
+      const versions = listVersions({ dir: VERSIONS_DIR, file: full });
+      if (r.status === 404 && !versions.length) return json(res, 404, { error: r.error });
+      const doc = await readJson(ASKS_FILE, { asks: [] });
+      return json(res, 200, { path: full, missing: r.status !== 200, latest: versions.length ? versions[versions.length - 1].v : null, versions, asks: asksFor(doc && doc.asks, full) });
+    }
     // "Pedir cambio": a la sesión que hizo el archivo, por "Pedile a" como las recetas, con la ruta y cómo contestar.
     if (m === "POST" && pathname === "/api/vista/ask") {
       const { session, path: file, text } = await readBody(req);
@@ -2502,7 +2584,15 @@ const server = http.createServer(async (req, res) => {
       if (r.status !== 200) return json(res, r.status, { error: r.error });
       const convId = await resolveConv(null);
       const msg = changeRequestText({ file: r.file, text, convId, liveName: assistantName(convId) });
-      return chatSend(res, convId, { text: recipeChatText(name, msg), from: "app" });
+      // El pedido queda registrado para el historial del archivo; antes se guarda cómo estaba el archivo,
+      // así un cambio posterior (de la sesión) lo marca Hecho.
+      captureVersion(r.file, { force: true });
+      const ask = { path: r.file, text: String(text).trim(), session: name, at: Date.now() };
+      await updateAsks((list) => ({ asks: addAsk(list, ask) }));
+      const sent = await chatSend(res, convId, { text: recipeChatText(name, msg), from: "app" });
+      if (res.statusCode >= 400) await updateAsks((list) => ({ asks: list.filter((a) => !(a.at === ask.at && a.path === ask.path && a.session === ask.session)) })).catch(() => {});
+      else broadcast({ type: "vista" });
+      return sent;
     }
     // ----- Vista a artifact (6.2) -----
     if (m === "GET" && pathname === "/api/vista/artifacts") {

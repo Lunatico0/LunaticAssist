@@ -253,3 +253,28 @@ test("withHiddenFix: sin head va después de <html>, sin html después del docty
 test("withHiddenFix: no confunde <header> con <head>", () => {
   assert.match(withHiddenFix("<html><header>t</header></html>"), /^<html><style>\[hidden\]/);
 });
+
+test("vistaToday con range todo: sin filtro de día, borrados con versiones y estado de la sesión", () => {
+  const root = win.resolve("C:/ws/acme");
+  const mt = { "c:\\ws\\acme\\web\\viejo.html": Date.parse("2026-11-10T10:00:00Z") };
+  const stat = (p) => (p.toLowerCase() in mt ? { mtimeMs: mt[p.toLowerCase()], size: 321, isFile: () => true } : null);
+  const dayKey = (d) => new Date(d).toISOString().slice(0, 10);
+  const sessions = [{ name: "demo-web", project: "web", state: "te necesita", viewFiles: ["C:\\ws\\acme\\web\\viejo.html", "C:\\ws\\acme\\web\\borrado.html"] }];
+  const versionsOf = (f) => (f.toLowerCase().endsWith("borrado.html") ? [{ v: 1, at: 1000, size: 5 }, { v: 2, at: 2000, size: 7 }] : []);
+  const hoy = vistaToday({ inbox: [], sessions, today: "2026-11-26", dayKey, stat, roots: [root] });
+  assert.deepEqual(hoy.groups, [], "con hoy, lo del 10 no entra");
+  const todo = vistaToday({ inbox: [], sessions, today: "2026-11-26", dayKey, stat, roots: [root], range: "todo", versionsOf });
+  assert.equal(todo.groups.length, 1);
+  assert.equal(todo.groups[0].state, "te necesita");
+  const byName = Object.fromEntries(todo.groups[0].files.map((f) => [f.name, f]));
+  assert.equal(byName["viejo.html"].size, 321);
+  assert.equal(byName["viejo.html"].missing, undefined);
+  assert.equal(byName["borrado.html"].missing, true);
+  assert.equal(byName["borrado.html"].lastVersion, 2);
+  assert.equal(byName["borrado.html"].size, 7);
+});
+
+test("changeRequestText pide empezar la respuesta con [Vista] y sumar el archivo en files", () => {
+  const t = changeRequestText({ file: "C:\\ws\\a.html", text: "el botón en verde", convId: "c1", liveName: "demo" });
+  assert.match(t, /empezá tu respuesta con \[Vista\] y sumá el archivo en files/);
+});

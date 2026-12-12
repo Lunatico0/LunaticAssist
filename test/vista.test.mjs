@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { frameFor, isNew, vistaCounts, rawUrl, watchUrl, canShowCode, askPlaceholder, sentToast, artifactChip, autoHeldText, VIEW_HALF_WIDTH, VIEW_SIZES } from "../public/vista.js";
+import { frameFor, isNew, vistaCounts, rawUrl, watchUrl, canShowCode, askPlaceholder, sentToast, artifactChip, autoHeldText, VIEW_SIZES } from "../public/vista.js";
 import { resolveLocalArtifact } from "../lib/view.mjs";
 
 test("frameFor: HTML con scripts en sandbox, SVG y Markdown sin scripts, PDF sin sandbox; nunca allow-same-origin", () => {
@@ -47,8 +47,7 @@ test("rawUrl, watchUrl y canShowCode", () => {
 test("textos del pedido de cambio y tamaños del visor", () => {
   assert.equal(askPlaceholder("demo-web"), "Pedile un cambio a demo-web (ej. el botón en verde)");
   assert.equal(sentToast("demo-web"), "Mandado a demo-web con la ruta del archivo");
-  assert.equal(VIEW_HALF_WIDTH, "62%");
-  assert.deepEqual(VIEW_SIZES.map((s) => s.id), ["escritorio", "media"]);
+  assert.deepEqual(VIEW_SIZES.map((s) => s.id), ["escritorio", "tablet", "celular"]);
   assert.doesNotMatch(askPlaceholder("x") + sentToast("x"), /[\u2013\u2014]/);
 });
 
