@@ -11,6 +11,7 @@ import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as GW from "../lib/gitwatch.mjs";
+import { AJ_SECS } from "../public/providers-ui.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -170,12 +171,10 @@ test("server: con plannerTasks apagado no se crean tarjetas de Planner (la tarea
 
 // ---------- UI (public/app.js) ----------
 test("Ajustes: GitHub y Atajos van antes de Apariencia, y la sección Sincronización trae el interruptor de Planner", () => {
-  const secs = /const AJ_SECS = \[([\s\S]*?)\r?\n\];/.exec(appSrc);
-  assert.ok(secs, "AJ_SECS");
-  const ids = [...secs[1].matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
+  const ids = AJ_SECS.map((x) => x.id);
   assert.ok(ids.includes("github") && ids.includes("atajos"), ids.join(","));
   assert.ok(ids.indexOf("github") < ids.indexOf("atajos") && ids.indexOf("atajos") < ids.indexOf("apariencia"), ids.join(","));
-  assert.ok(ids.indexOf("proveedores") < ids.indexOf("uso"), "Proveedores entre Chat y Uso");
+  assert.ok(ids.indexOf("proveedores") < ids.indexOf("uso"), "Proveedores antes de Uso");
   assert.match(appSrc, /ajSwitch\("plannerTasks", s\.plannerTasks !== false, "Tareas de Planner"/);
 });
 
@@ -192,11 +191,11 @@ test("Ajustes > GitHub: repos, cada cuánto mira y estado de gh, desde /api/gith
   for (const s of ["Ninguna sesión activa tiene repo de GitHub.", "Cada ${", "Conectado como", "No conectado: corré gh auth login", "gh no está instalado"]) assert.ok(appSrc.includes(s), s);
 });
 
-test("Ajustes > Chat: sin el bloque del proveedor alternativo, con el botón a Proveedores de IA", () => {
-  const m = /\n {2}chat\(s\) \{([\s\S]*?)\r?\n {2}\},/.exec(appSrc);
-  assert.ok(m, "AJ_BODY.chat");
-  assert.doesNotMatch(m[1], /baseUrl|apiKeyEnv|id="oai|autoFallback/i);
-  assert.match(m[1], /data-aj-sec="proveedores"/);
+test("Ajustes > Proveedores: la tarjeta Chat no trae el bloque del proveedor alternativo viejo", () => {
+  const m = /\n {2}proveedores\(s\) \{([\s\S]*?)\r?\n {2}\},/.exec(appSrc);
+  assert.ok(m, "AJ_BODY.proveedores");
+  assert.doesNotMatch(m[1], /baseUrl|apiKeyEnv|id="oai/i);
+  assert.match(m[1], /chatLine\(/);
 });
 
 test("Ajustes > Uso: el modo ahorro automático se explica con los números reales de lib/usage.mjs", async () => {
@@ -206,9 +205,8 @@ test("Ajustes > Uso: el modo ahorro automático se explica con los números real
   assert.deepEqual(m.slice(1).map(Number), [SAVING_AHEAD_PTS, SAVING_WINDOW_PCT, SAVING_CUT_PCT]);
 });
 
-test("Ajustes > Gasto: sección después de Uso y costo, desde /api/spend, y el número de hoy en Sesiones", () => {
-  const secs = /const AJ_SECS = \[([\s\S]*?)\r?\n\];/.exec(appSrc);
-  const ids = [...secs[1].matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
+test("Ajustes > Gasto: sección después de Uso y límites, desde /api/spend, y el número de hoy en Sesiones", () => {
+  const ids = AJ_SECS.map((x) => x.id);
   assert.ok(ids.includes("gasto"), ids.join(","));
   assert.equal(ids.indexOf("gasto"), ids.indexOf("uso") + 1);
   const m = /\n {2}gasto\(\) \{([\s\S]*?)\r?\n {2}\},/.exec(appSrc);

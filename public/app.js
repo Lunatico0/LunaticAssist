@@ -10,7 +10,7 @@ import * as H from "/hoy.js";
 import { paletteItems } from "/palette.js";
 import { createActivityMarker } from "/deckread.js";
 import * as V from "/vista.js";
-import { mountProviders, fallbackNotice as fallbackText, claudeLimitUntil } from "/providers-ui.js";
+import { mountProviders, fallbackNotice as fallbackText, claudeLimitUntil, AJ_SECS, AJ_GROUPS, STEPPERS, stepValue, searchAjustes, navStatus, modelsChanged, resetModelsPatch, chatChain, chatLine, hoursHelp } from "/providers-ui.js";
 // Import tolerante: con un server viejo (sin /lib/notes.mjs) la app sigue andando, solo sin el bloque de mejoras.
 const NOTES = await import("/lib/notes.mjs").catch(() => null);
 
@@ -264,7 +264,7 @@ function savingChips() {
   return `${st ? `<span title="Claude manda el uso solo cuando corre: el modo ahorro sigue con la última lectura">${chip("neutral", st, { icon: "clock" })}</span>` : ""}`;
 }
 function refreshUsage() {
-  for (const el of document.querySelectorAll("[data-usage-slot]")) el.innerHTML = usageMeter();
+  for (const el of document.querySelectorAll("[data-usage-slot]")) el.innerHTML = el.dataset.usageSlot === "aj" ? ajUsageHtml() : usageMeter();
   renderTopbar();
 }
 /** Próxima reunión (o la que está en curso) con su cuenta regresiva. */
@@ -3653,48 +3653,52 @@ function vistaClick(e) {
 }
 
 // ---------- vista: Ajustes ----------
-// Una sección a la vez: la nav lateral elige cuál. Los cambios se guardan solos (PUT /api/settings).
+// Dos paneles: a la izquierda el buscador y las secciones en tres grupos, a la derecha la sección elegida (o los resultados de la
+// búsqueda) en una grilla de tarjetas. Los cambios se guardan solos (PUT /api/settings). La lógica pura (secciones, buscador,
+// estados, topes de los selectores, modelos, texto de Chat) vive en /providers-ui.js y la prueba test/ajustes-screen.test.mjs.
 const WD = [["L", 1, "lunes"], ["M", 2, "martes"], ["X", 3, "miércoles"], ["J", 4, "jueves"], ["V", 5, "viernes"], ["S", 6, "sábado"], ["D", 0, "domingo"]];
-const AJ_SECS = [
-  { id: "asistente", label: "Asistente", icon: "power" },
-  { id: "chat", label: "Chat", icon: "chat" },
-  { id: "proveedores", label: "Proveedores de IA", icon: "sparkle" },
-  { id: "uso", label: "Uso y costo", icon: "clock" },
-  { id: "gasto", label: "Gasto", icon: "chart" },
-  { id: "avisos", label: "Avisos", icon: "alert" },
-  { id: "github", label: "GitHub", icon: "agents" },
-  { id: "atajos", label: "Atajos", icon: "sliders" },
-  { id: "sync", label: "Sincronización", icon: "refresh" },
-  { id: "apariencia", label: "Apariencia", icon: "moon" },
-  { id: "acerca", label: "Acerca de", icon: "info" },
-];
 let ajSec = "asistente";
-// Campos numéricos: rango que valida el server (lib/store.mjs) y la clave que guardan.
-const AJ_NUM = {
-  prep: { key: "prepLeadMinutes", min: 0, max: 1440 },
-  briefMax: { key: "briefDailyMax", min: 0, max: 50 },
-  wakeMax: { key: "autoWakeDailyMax", min: 0, max: 200 },
-  fullMax: { key: "fullReadDailyMax", min: 0, max: 200 },
-  alertPct: { key: "usageAlertPct", min: 50, max: 100 },
-  dailyPct: { key: "dailyUsagePct", min: 1, max: 100, empty: true },
-};
+let ajQuery = "";
 
-/** Etiquetas en criollo para cada trabajo de lib/models.mjs MODEL_JOBS, en el orden de la tabla de Ajustes. */
-const MODEL_LABEL = { chat: "Chat", wake: "Despertar sesión", sync: "Lectura de Teams/Outlook", brief: "Brief de reunión", debrief: "¿Cómo salió?", weekly: "Repaso del viernes", session: "Sesiones de proyecto" };
-const SESSION_EFFORT_OPTIONS = ["low", "medium", "high"];
-const MODEL_OPTIONS = ["opus", "sonnet", "haiku"];
+/** Etiquetas en criollo para cada trabajo de lib/models.mjs MODEL_JOBS, en el orden de la lista de Modelos. */
+const MODEL_LABEL = { chat: "Chat", sync: "Lectura de Teams y Outlook", wake: "Despertar sesión", brief: "Brief de reunión", debrief: "¿Cómo salió?", weekly: "Repaso del viernes", session: "Sesiones de proyecto" };
+const MODEL_ORDER = ["chat", "sync", "wake", "brief", "debrief", "weekly", "session"];
+const MODEL_NAME = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
+const MODEL_CHOICES = [{ value: "haiku", label: "Haiku" }, { value: "sonnet", label: "Sonnet" }, { value: "opus", label: "Opus" }];
+const AJ_MODELS = { RECOMMENDED_MODELS, MODEL_JOBS, modelFor };
+const EFFORTS = [
+  { value: "low", label: "Bajo", help: "Piensa poco antes de actuar. Rinde más el uso, pero se equivoca más en cambios grandes." },
+  { value: "medium", label: "Medio", help: "Lo normal: piensa lo justo para cada tarea." },
+  { value: "high", label: "Alto", help: "Piensa más en cada paso. Mejor para cambios grandes, gasta bastante más de la semanal." },
+];
+const CONTEXT_WINDOW = 200000; // para la barra de contexto de Gasto: el 75 % se pinta amarillo
 
 const ajSwitch = (key, on, label, help) => `<div class="setting"><div><span class="strong" id="l-${key}">${label}</span><p>${help}</p></div><button type="button" class="switch" role="switch" aria-checked="${Boolean(on)}" aria-labelledby="l-${key}" data-switch="${key}"></button></div>`;
 const ajInput = (id, value, { type = "text", mono = false, num = false, placeholder = "", attrs = "" } = {}) => `<input id="${id}" class="aj-in${mono ? " mono" : ""}${num ? " num" : ""}" type="${type}" value="${esc(value ?? "")}" placeholder="${esc(placeholder)}" aria-describedby="${id}-h ${id}-e" ${attrs}>`;
-const ajSelect = (id, value, options) => `<select id="${id}" class="aj-in mono">${options.map((o) => `<option value="${esc(o)}"${o === value ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
 const ajField = (id, label, control, help = "", cls = "") => `<div class="field${cls ? " " + cls : ""}"><label for="${id}">${label}</label>${control}${help ? `<p class="help" id="${id}-h">${help}</p>` : ""}<p class="field-err" id="${id}-e" role="alert" hidden></p></div>`;
-const ajNumber = (id, value, suffix, attrs = "", placeholder = "") => `<div class="row">${ajInput(id, value, { type: "number", mono: true, num: true, placeholder, attrs: `inputmode="numeric" ${attrs}` })}${suffix ? `<span class="sm muted">${suffix}</span>` : ""}</div>`;
-const ajHead = (title, help = "") => `<div><h1 class="sec-h" id="sec-h" tabindex="-1">${title}</h1>${help ? `<p class="help">${help}</p>` : ""}</div>`;
-const segField = (label, seg, help = "") => `<div class="field"><span class="lbl-t">${label}</span><div>${seg}</div>${help ? `<p class="help">${help}</p>` : ""}</div>`;
+/** Tarjeta: título (con su ayuda y algo a la derecha) y cuerpo. span: ocupa las dos columnas. */
+const ajCard = (title, body, { span = false, help = "", right = "" } = {}) => `<section class="card"${span ? ' data-span="2"' : ""}>${title ? `<div class="ch"><div><h3>${title}</h3>${help ? `<p class="hp">${help}</p>` : ""}</div>${right}</div>` : ""}${body}</section>`;
+/** Bloque apilado: rótulo, control y texto de ayuda. */
+const ajStk = (label, control, help = "") => `<div class="stk"><span class="lbl">${label}</span>${control}${help ? `<p>${help}</p>` : ""}</div>`;
+/** Fila con el texto a la izquierda y el control a la derecha. */
+const ajRow = (label, control, help = "") => `<div class="setting"><div><span class="strong">${label}</span>${help ? `<p>${help}</p>` : ""}</div>${control}</div>`;
+/** Selector - valor +: respeta los topes de STEPPERS. Un valor guardado fuera del tope se ve tal cual hasta que se toca. */
+const ajStp = (id, value, label, suffix = "") => {
+  const r = STEPPERS[id], v = Number(value);
+  return `<div class="stp" role="group" aria-label="${esc(label)}" data-stp="${id}" data-v="${v}"><button type="button" data-stp-dir="-1" aria-label="Menos: ${esc(label)}"${v <= r.min ? " disabled" : ""}>−</button><span class="mono" aria-live="polite">${v}${esc(suffix)}</span><button type="button" data-stp-dir="1" aria-label="Más: ${esc(label)}"${v >= r.max ? " disabled" : ""}>+</button></div>`;
+};
+const ajTime = (id, value, label) => `<label class="col aj-time"><span class="lbl">${label}</span><input id="${id}" class="ti mono" type="time" value="${esc(value)}"></label>`;
 
-// Proveedores de IA (Ajustes > Proveedores de IA): toda la sección vive en /providers-ui.js. Acá solo el montaje y 3 llamadas:
+// Proveedores de IA (Ajustes > Proveedores de IA): la lista, las claves y el orden viven en /providers-ui.js. Acá solo el montaje y 3 llamadas:
 // PV.html() en AJ_BODY.proveedores, PV.load() en paintAj y PV.click(e) en ajClick.
 const PV = mountProviders({ api, toast, btn, chip, esc, $, $$, openDialog, skeleton, ajField, ajInput, localTime: (d) => T.localTime(d), setSettings: (s) => { S.settings = s; }, settings: () => S.settings, claudeState: () => ({ on: S.settings.provider !== "openai", until: claudeLimitUntil(S.usage, new Date()) }), setClaude: async (on) => { S.settings = await api("PUT", "/api/settings", { provider: on ? "claude" : "openai" }); } });
+const ajChatName = () => chatChain(S.settings, PV.providers())[0] || null;
+/** Repinta la línea de Chat y el estado de Proveedores en la columna izquierda (la lista de proveedores carga aparte). */
+function ajChatRefresh() {
+  const el = $("#aj-chatline");
+  if (el) el.textContent = chatLine(chatChain(S.settings, PV.providers()), S.settings.autoFallback !== false);
+  paintAjNav();
+}
 
 // Ajustes > GitHub (solo lectura): GET /api/github/status trae los repos que se vigilan, cada cuánto y el estado de gh.
 // El server nunca manda la salida de gh, solo { state, user }.
@@ -3708,45 +3712,90 @@ function ghStateText(gh) {
 }
 async function loadGithub() {
   try { ajGh = { st: "ok", data: await api("GET", "/api/github/status"), error: "" }; } catch (e) { ajGh = { st: "error", data: null, error: e.message }; }
-  const form = $("#aj-scroll .aj-form");
-  if (form && ajSec === "github") form.innerHTML = AJ_BODY.github();
+  if (ajSec === "github" && !ajQuery) paintAjMain();
+  paintAjNav();
 }
 
 async function loadAjSpend() {
   await loadSpend();
-  const form = $("#aj-scroll .aj-form");
-  if (form && ajSec === "gasto") form.innerHTML = AJ_BODY.gasto();
+  if (ajSec === "gasto" && !ajQuery) paintAjMain();
+  paintAjNav();
 }
-/** Tabla del gasto: columnas [titulo, alineacion]; filas ya armadas con celdas escapadas. */
-const spendTable = (cols, rows) => `<div class="aj-tbl-wrap"><table class="aj-tbl"><thead><tr>${cols.map((c) => `<th scope="col"${c[1] === "num" ? ' class="num"' : ""}>${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v, i) => `<td${cols[i][1] === "num" ? ' class="num mono"' : ""}>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+/** Medidor de la semana: % grande, barra con la raya del aviso, ventana de 5 h y cuándo se reinicia. */
+function ajUsageHtml() {
+  const v = usageView(S.usage, new Date()), w = v.seven_day, f = v.five_hour;
+  const warn = S.settings.usageAlertPct ?? 80;
+  const pct = (x) => (x.pct === null ? "sin dato" : `${x.pct} %`);
+  return `<div class="row aj-big"><span class="mono aj-pct">${pct(w)}</span><span class="xs muted">de la semanal</span></div>
+    <div class="meter" role="meter" aria-label="Uso de la semana" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${w.pct ?? 0}"${w.pct === null ? ' aria-valuetext="sin dato"' : ""}><i style="width:${Math.min(100, w.pct ?? 0)}%"></i><b style="left:${warn}%" title="Aviso desde ${warn} %"></b></div>
+    <div class="aj-two xs muted"><span>Ventana de 5 h: ${pct(f)}${f.reset ? `. ${esc(f.reset)}` : ""}</span><span>Semanal: ${w.reset ? esc(w.reset) : "sin dato"}</span></div>
+    <p class="hp">${esc(v.updated)}. Solo se actualiza cuando corre Claude.</p>`;
+}
+const spendTone = (m) => (/opus/i.test(m) ? "warning" : /haiku/i.test(m) ? "success" : "brand");
+/** Barras horizontales: filas { name, value, tone } contra el mayor. */
+const spendBars = (rows) => {
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return `<div class="bars">${rows.map((r) => `<div class="bar"><span class="ellipsis" title="${esc(r.name)}">${esc(r.name)}</span><span class="tr"><i data-tone="${r.tone || "brand"}" style="width:${Math.max(2, Math.round((r.value / max) * 100))}%"></i></span><span class="nm">${esc(H.formatTokens(r.value) || "0")}</span></div>`).join("")}</div>`;
+};
 
 const AJ_BODY = {
   asistente(s) {
-    return `${ajHead("Asistente", "Cuándo trabaja solo y cuándo se queda quieto.")}
-      ${ajSwitch("active", s.active, "Asistente activo", "Apagado, la app sale del flujo de trabajo: no mira Outlook, Teams ni Planner, no hay arranque del día, cierre ni repaso, y pausa los vigías de commits, PRs y artifacts. El chat y lo personal siguen andando.")}
-      ${ajSwitch("feed", s.feed === true, "Feed de commits", "Junta en una sola lista los commits que tus sesiones de Claude anotan al commitear, día por día y por proyecto, listos para copiar a Teams. Con eso se arma el Logging off del día. Cada mañana pasa los días anteriores al archivo work-commits.txt y borra el Logging off de ayer (nunca el de hoy), y guarda una copia diaria de respaldo. Apagado, no se ve la pestaña Feed y los comandos del feed avisan que está apagado.")}
-      <hr class="divider">
-      <div class="field"><span class="lbl-t" id="l-days">Días hábiles</span><div class="days" role="group" aria-labelledby="l-days">${WD.map(([l, n, name]) => `<button type="button" class="chip-btn" data-wd="${n}" aria-pressed="${s.workdays.includes(n)}" aria-label="${name}">${l}</button>`).join("")}</div></div>
-      <div class="aj-row">
-        ${ajField("vac", "De vacaciones hasta", ajInput("vac", s.vacationUntil || "", { type: "date" }) + (s.vacationUntil ? btn("Quitar fecha", { variant: "ghost", size: "sm", icon: "x", attrs: "data-clear-vac" }) : ""), "Inclusive. Hasta esa fecha la app queda fuera del flujo de trabajo.")}
-        ${ajField("open", "Hora de inicio", ajInput("open", s.openTime || "09:00", { type: "time", mono: true }), "El modo ahorro mide tu ritmo semanal solo de esta hora a la de cierre, en tus días hábiles.", "fixed")}
-        ${ajField("close", "Hora de cierre", ajInput("close", s.closeTime, { type: "time", mono: true }), "Te pregunto si cerramos todo.", "fixed")}
-      </div>
-      ${ajField("prep", "Anticipación de la preparación", ajNumber("prep", s.prepLeadMinutes, "minutos", 'min="0" max="1440" step="5"'), "Los items del plan ligados a una reunión te avisan esto antes. Cada uno puede tener la suya.")}
-      <div class="aj-card"><div class="row between"><span class="strong">Probar el aviso de cierre</span>${btn("Probar", { variant: "glass", size: "sm", attrs: "data-test-closing" })}</div><p class="help">Te muestra la pregunta de las ${esc(s.closeTime)} sin cerrar nada.</p></div>
-      <hr class="divider">
-      ${(() => {
-        const on = Boolean(S.status && S.status.personalToday);
-        return `<div class="setting"><div><span class="strong" id="l-personal">Sin trabajo hoy (hasta las 00:00)</span><p>No miro Outlook, Teams ni Planner, no hay arranque del día, cierre ni repaso, y los vigías de commits, PRs y artifacts están en pausa. El chat, tu plan, el calendario, las notas, las sesiones y el widget siguen andando.</p></div><button type="button" class="switch" role="switch" aria-checked="${on}" aria-labelledby="l-personal" data-personal-mode="${on ? "off" : "on"}"></button></div>`;
-      })()}`;
+    const personal = Boolean(S.status && S.status.personalToday);
+    const hours = ajTime("open", s.openTime || "09:00", "Hora de inicio") + ajTime("close", s.closeTime, "Hora de cierre");
+    return `${ajCard("Asistente", `${ajSwitch("active", s.active, "Asistente activo", "Apagado, la app sale del flujo de trabajo: no mira Outlook, Teams ni Planner, no hay arranque del día, cierre ni repaso, y pausa los vigías de commits, PRs y artifacts. El chat y lo personal siguen andando.")}
+        <div class="setting"><div><span class="strong" id="l-personal">Sin trabajo hoy (hasta las 00:00)</span><p>No miro Outlook, Teams ni Planner, no hay arranque del día, cierre ni repaso, y los vigías de commits, PRs y artifacts están en pausa. El chat, tu plan, el calendario, las notas, las sesiones y el widget siguen andando.</p></div><button type="button" class="switch" role="switch" aria-checked="${personal}" aria-labelledby="l-personal" data-personal-mode="${personal ? "off" : "on"}"></button></div>`, { span: true })}
+      ${ajCard("Horario", `<div class="stk"><span class="lbl" id="l-days">Días hábiles</span><div class="days" role="group" aria-labelledby="l-days">${WD.map(([l, n, name]) => `<button type="button" class="chip-btn" data-wd="${n}" aria-pressed="${s.workdays.includes(n)}" aria-label="${name}">${l}</button>`).join("")}</div></div>
+        <div class="row aj-times">${hours}</div>
+        <p class="hp">${esc(hoursHelp(s))} El modo ahorro mide tu ritmo semanal solo de la hora de inicio a la de cierre.</p>
+        ${ajStk("De vacaciones hasta", `<div class="row"><input id="vac" class="ti" type="date" value="${esc(s.vacationUntil || "")}" aria-label="De vacaciones hasta">${s.vacationUntil ? btn("Quitar fecha", { variant: "ghost", size: "sm", icon: "x", attrs: "data-clear-vac" }) : ""}</div>`, "Inclusive. Hasta esa fecha la app queda fuera del flujo de trabajo.")}`)}
+      ${ajCard("Reuniones y cierre", `${ajRow("Anticipación de la preparación", ajStp("prep", s.prepLeadMinutes ?? 120, "Anticipación de la preparación", " min"), "Los items del plan ligados a una reunión te avisan esto antes. Cada uno puede tener la suya.")}
+        ${ajRow("Probar el aviso de cierre", btn("Probar", { variant: "glass", size: "sm", attrs: "data-test-closing" }), `Te muestra la pregunta de las ${esc(s.closeTime)} sin cerrar nada.`)}`)}
+      ${ajCard("Pestañas opcionales", ajSwitch("feed", s.feed === true, "Feed de commits", "Junta en una sola lista los commits que tus sesiones de Claude anotan al commitear, día por día y por proyecto, listos para copiar a Teams. Con eso se arma el Logging off del día. Cada mañana pasa los días anteriores al archivo work-commits.txt y borra el Logging off de ayer (nunca el de hoy), y guarda una copia diaria de respaldo. Apagado, no se ve la pestaña Feed y los comandos del feed avisan que está apagado."), { span: true })}`;
   },
-  chat(s) {
-    return `${ajHead("Chat", "Con qué IA hablás y qué pasa si se queda sin uso.")}
-      <div class="aj-card"><div class="row between"><div><span class="strong">Proveedores de IA</span><p class="help">Claude, Gemini, Groq y las demás: el orden, las claves y qué pasa cuando una se queda sin uso.</p></div>${btn("Proveedores de IA", { variant: "glass", size: "sm", attrs: 'data-aj-sec="proveedores"' })}</div></div>`;
+  avisos(s) {
+    const people = s.importantPeople || [], groups = s.importantGroups || [];
+    return `${ajCard("Personas importantes", `<p class="hp">Un mensaje suyo avisa en cualquier grupo. Coincide por nombre, sin mayúsculas ni tildes.</p>
+        <div class="ppl" role="list" aria-label="Personas importantes">${people.map((p) => `<span class="tag" role="listitem">${esc(p)}<button type="button" data-person-del="${esc(p)}" aria-label="Quitar ${esc(p)}">${icon("x", 14)}</button></span>`).join("") || '<span class="hp">Sin personas.</span>'}</div>
+        <form class="addr" id="person-form"><label for="person-new" class="sr-only">Agregar persona</label><input id="person-new" class="inp" type="text" maxlength="120" placeholder="Nombre como aparece en Teams">${btn("Agregar", { variant: "glass", attrs: "data-person-add" })}</form>`)}
+      ${ajCard("Grupos importantes", `<p class="hp">Avisan aunque no te mencionen. Tocá "exacta" o "contiene" para cambiar cómo coincide el nombre.</p>
+        <div class="ppl" role="list" aria-label="Grupos importantes">${groups.map((g) => `<span class="tag" role="listitem">${esc(g.name)}<button type="button" class="mode" data-group-mode="${esc(g.name)}" title="Cambiar a ${g.match === "contiene" ? "exacta" : "contiene"}">${g.match === "contiene" ? "contiene" : "exacta"}</button><button type="button" data-group-del="${esc(g.name)}" aria-label="Quitar ${esc(g.name)}">${icon("x", 14)}</button></span>`).join("") || '<span class="hp">Sin grupos.</span>'}</div>
+        <form class="addr" id="grp-form"><label for="grp-new" class="sr-only">Agregar grupo</label><input id="grp-new" class="inp" type="text" maxlength="120" placeholder="Nombre del chat">${btn("Agregar", { variant: "glass", attrs: "data-group-add" })}</form>`)}
+      ${ajCard("Widget de escritorio", `${ajSwitch("widget", s.widget, "Widget de escritorio", "Ícono siempre al frente que te avisa y te deja responderle al asistente sin abrir la app.")}
+        ${ajSwitch("widgetSound", s.widgetSound !== false, "Sonido del widget", "Fuerte para el agente, Teams importante y el cierre; suave para reuniones. Si no lo abrís, se repite a los 5 min (máximo 2 veces). Clic derecho en el ícono: \"Silenciar 1 h\".")}
+        ${ajStk("Burbuja para avisos de Teams", segmented("teamsBubble", [{ value: "importantes", label: "Solo importantes" }, { value: "ninguno", label: "Ninguno" }], s.teamsBubble || "importantes", "Burbuja para avisos de Teams"), (s.teamsBubble || "importantes") === "importantes" ? "Abre la burbuja solo para personas y grupos importantes. Lo demás queda plegado en Novedades." : "Nunca abre la burbuja por Teams. Lo que llega queda plegado en Novedades: sin punto en el ícono y sin gastar Claude.")}`)}
+      ${ajCard("Reuniones", `${ajSwitch("focusMode", s.focusMode !== false, "Modo foco", "Durante una reunión del calendario te junto los avisos que no son urgentes y te los muestro todos al terminar. Pasan igual un directo de una persona importante, la preparación de la próxima reunión y el cierre del día.")}
+        ${ajSwitch("debriefPrompt", s.debriefPrompt !== false, "¿Cómo salió?", "Al terminar una reunión de Outlook te pregunto cómo salió y reparto lo que me cuentes en el plan, seguimientos, notas y borradores para Teams. Deshacer todo lo revierte de un clic.")}
+        ${ajRow("Briefs con Teams por día", ajStp("briefs", s.briefDailyMax ?? 6, "Briefs con Teams por día", " por día"), "Con la preparación de cada reunión te armo un brief con lo último que hablaron en Teams. Pasado el tope (o en el corte del 95 %) el brief sale solo con lo local. 0 nunca lee Teams.")}`)}`;
   },
-  proveedores() {
-    return `${ajHead("Proveedores de IA", "Lunatic le pregunta a la primera de la lista que esté prendida y lista. Si se queda sin uso o sin saldo, pasa sola a la siguiente y te avisa en el chat.")}
-      ${PV.html()}`;
+  sync(s) {
+    const st = S.status || {};
+    const jobRow = (k, label, when, ic) => {
+      const j = (st.jobs && st.jobs[k]) || {}, r = j.lastResult;
+      const failed = Boolean(r && !r.ok) && !j.running;
+      const last = j.running ? "Sincronizando ahora" : r ? (r.ok ? `Bien ${relTime(r.at)}${r.count != null ? `, ${r.count} ${({ calendar: ["evento", "eventos"], mail: ["mail", "mails"] }[k] || ["mención", "menciones"])[r.count === 1 ? 0 : 1]}` : ""}` : `Falló ${relTime(r.at)}: ${esc(r.error)}`) : "Nunca";
+      const state = j.running ? chip("info", "Leyendo") : failed ? chip("danger", "Falló") : r ? chip("success", "Al día") : chip("neutral", "Sin datos");
+      return `<div class="asrow"><span class="sico">${icon(ic, 18)}</span><div class="aj-grow"><p class="strong">${label}</p><p class="hp">${last}. ${when}</p></div>${state}${btn(j.running ? "Sincronizando" : failed ? "Volver a entrar" : "Sincronizar", { variant: "glass", size: "sm", icon: "refresh", busy: j.running, attrs: `data-sync="${k}"` })}</div>`;
+    };
+    const w = (S.novedades && S.novedades.watcher) || {};
+    const watch = w.available ? `Vigilando desde ${esc(relTime(w.startedAt))}: ${w.checks} chequeos locales, ${w.found} avisos nuevos. Cero tokens mientras no llega nada.` : `No disponible${w.error ? ": " + esc(w.error) : ""}.`;
+    const busy = ["calendar", "inbox", "mail"].some((k) => st.jobs && st.jobs[k] && st.jobs[k].running);
+    return `${ajCard("Fuentes", `${jobRow("calendar", "Calendario", "Una vez por día y cuando llega un aviso de una reunión.", "calendar")}${jobRow("inbox", "Menciones en Teams", "Una vez por día, desde las 08:00.", "chat")}${jobRow("mail", "Mails de Outlook", "A la mañana y cada 2 horas hasta el cierre (cada 4 en modo ahorro).", "inbox")}`, { span: true, help: "Outlook y Teams, leídos por Claude Code con los MCP de Microsoft 365. Si algo no valida, se queda el archivo anterior.", right: btn("Sincronizar todo", { variant: "glass", size: "sm", icon: "refresh", busy, attrs: "data-sync-all" }) })}
+      ${ajCard("Vigía de notificaciones", `<div class="row aj-between"><p class="hp aj-grow">${watch}</p>${w.available ? chip("success", "Activo", { live: true }) : chip("neutral", "Apagado")}</div>`)}
+      ${ajCard("Tareas de Planner", ajSwitch("plannerTasks", s.plannerTasks !== false, "Tareas de Planner", "Los mails que manda Planner cuando te asignan una tarea o cambia una tuya se vuelven tarjetas en Te necesitan, con fecha y link. Viajan en el sync de mail: no gastan más. Apagado no armo tarjetas; las tareas quedan guardadas y aparecen si lo prendés de nuevo. Necesita las notificaciones por mail de Planner prendidas."))}`;
+  },
+  proveedores(s) {
+    return `${ajCard("Chat", `<p id="aj-chatline" class="aj-chat">${esc(chatLine(chatChain(s, PV.providers()), s.autoFallback !== false))}</p>`, { span: true })}
+      ${ajCard("Orden y claves", PV.html(), { span: true, help: "Lunatic le pregunta a la primera de la lista que esté prendida y lista. Si se queda sin uso o sin saldo, pasa sola a la siguiente y te avisa en el chat." })}`;
+  },
+  modelos(s) {
+    const changed = modelsChanged(s, AJ_MODELS);
+    const rows = MODEL_ORDER.map((job) => {
+      const cur = modelFor(s, job), rec = RECOMMENDED_MODELS[job];
+      return `<div class="mrow" data-model-row="${job}"><div><span class="strong">${esc(MODEL_LABEL[job])}</span>${cur !== rec ? '<span class="chg">Cambiado</span>' : ""}<p class="hp">Recomendado: ${esc(MODEL_NAME[rec] || rec)}</p></div>${segmented(`model-${job}`, MODEL_CHOICES, cur, `Modelo de ${MODEL_LABEL[job]}`, "sm")}</div>`;
+    }).join("");
+    const eff = EFFORTS.find((x) => x.value === (s.sessionEffort || "medium")) || EFFORTS[1];
+    return `${ajCard("Modelo por tipo de trabajo", rows, { span: true, help: "Haiku es el más barato y Opus el que más piensa. En modo ahorro, Lectura de Teams y Outlook, Despertar sesión y Brief de reunión bajan a Haiku; los demás no cambian.", right: changed ? btn("Volver a lo recomendado", { variant: "glass", size: "sm", attrs: "data-models-reset" }) : "" })}
+      ${ajCard("", ajRow("Esfuerzo de las sesiones de proyecto", segmented("sessionEffort", EFFORTS, s.sessionEffort || "medium", "Esfuerzo de las sesiones de proyecto"), eff.help), { span: true })}`;
   },
   uso(s) {
     const st = S.status || {};
@@ -3754,132 +3803,109 @@ const AJ_BODY = {
     const reads = S.novedades && S.novedades.fullReads && S.novedades.fullReads.date === T.localDateKey() ? S.novedades.fullReads.count : 0;
     const dv = H.dailyPctView(s);
     const used = st.usage && typeof st.usage.usedTodayPct === "number" ? st.usage.usedTodayPct : null;
-    const alertPct = s.usageAlertPct ?? 80;
     const nDays = (s.workdays || []).length;
-    const dailyHelp = dv.auto
-      ? `Automático: ${dv.autoValue} % por día (100 dividido ${nDays === 1 ? "tu día hábil" : `tus ${nDays} días hábiles`}). Escribí un valor para fijarlo.`
-      : `Fijado a mano. En automático sería ${dv.autoValue} %.`;
-    return `${ajHead("Uso y costo", "Lo que gasta Claude el asistente y cómo cuidarlo.")}
-      <div class="aj-card"><div data-usage-slot="full">${usageMeter()}</div><p class="help">Del último aviso de uso que mandó Claude Code. Te aviso desde el ${esc(alertPct)} %.</p></div>
-      <div class="aj-row">
-        ${ajField("alertPct", "Avisarme desde", ajNumber("alertPct", alertPct, "% de la semanal", 'min="50" max="100" step="1"'), "De 50 a 100. Llega una novedad y la burbuja del widget.")}
-        ${ajField("dailyPct", "Presupuesto por día", ajNumber("dailyPct", dv.auto ? "" : dv.value, used === null ? "% de la semanal" : `% de la semanal · hoy van ${used} %`, 'min="1" max="100" step="1"', String(dv.autoValue)) + (dv.auto ? "" : btn("Volver a automático", { variant: "ghost", size: "sm", attrs: "data-daily-auto" })), dailyHelp)}
-      </div>
-      ${ajSwitch("liveChat", s.liveChat !== false, "Proceso vivo del chat", "La conversación activa queda abierta en Claude: las sesiones le contestan por SendMessage y el asistente las procesa solo, aunque no le escribas.")}
-      ${ajField("wakeMax", "Tope de despertares automáticos por día", ajNumber("wakeMax", s.autoWakeDailyMax ?? 15, `hoy van ${wakes}`, 'min="0" max="200" step="1"'), "Pasado el tope, lo que contestan las sesiones espera tu próximo mensaje, sin gastar. 0 lo apaga.")}
-      <div class="aj-card"><span class="strong">Modo ahorro</span>
-        <p class="help">Automático: se prende si vas más de 15 puntos adelantado en la semanal o la ventana de 5 h pasa el 80 %, y se apaga solo cuando volvés al ritmo. Prendido, lo de fondo (syncs, lecturas, turnos de sesión) usa Haiku y corre la mitad de veces; tu chat sigue con tu modelo. Con la semanal en 95 % no corro nada de fondo, lo manual sigue andando. Nunca: también saca ese corte.</p>
-        <div>${segmented("savingMode", [{ value: "auto", label: "Automático" }, { value: "always", label: "Siempre" }, { value: "never", label: "Nunca" }], s.savingMode || "auto", "Modo ahorro")}</div>
-      </div>
-      <div class="aj-card" data-tone="warning"><span class="strong">Conversación fría: qué hago con las respuestas</span>
-        <p class="help">Después de 30 min sin hablar, la retomo en una sesión nueva con un resumen y los últimos mensajes, en vez de recargar todo el contexto. Preguntarme: te dejo en Te necesitan el costo estimado y vos decidís. Esperar siempre: la respuesta espera tu próximo mensaje, sin gastar.</p>
-        <div>${segmented("coldPolicy", [{ value: "preguntar", label: "Preguntarme" }, { value: "esperar", label: "Esperar siempre" }], s.coldPolicy || "esperar", "Respuestas con la conversación fría")}</div>
-      </div>
-      ${ajField("fullMax", "Tope diario de lecturas completas", ajNumber("fullMax", s.fullReadDailyMax, `hoy van ${reads}`, 'min="0" max="200" step="1"'), "Cuando un aviso importante viene recortado, hago una lectura en Teams. 0 las apaga.")}
-      <div class="aj-card"><div class="row between"><span class="strong">Modelo por tipo de trabajo</span>${btn("Volver a lo recomendado", { variant: "ghost", size: "sm", attrs: "data-models-reset" })}</div>
-        <p class="help">Qué modelo de Claude usa cada cosa. En modo ahorro, Lectura de Teams/Outlook, Despertar sesión y Brief de reunión bajan a Haiku; Chat, ¿Cómo salió?, Repaso del viernes y Sesiones de proyecto no cambian.</p>
-        ${MODEL_JOBS.map((job) => `<div class="row between" data-model-row="${job}"><label class="sm" for="model-${job}">${esc(MODEL_LABEL[job])}</label>${ajSelect(`model-${job}`, modelFor(s, job), MODEL_OPTIONS)}</div>`).join("")}
-        <div class="row between"><label class="sm" for="session-effort">Esfuerzo de sesiones de proyecto</label>${ajSelect("session-effort", s.sessionEffort || "medium", SESSION_EFFORT_OPTIONS)}</div>
-      </div>`;
+    const budgetHelp = dv.auto
+      ? `Automático: ${dv.autoValue} % por día (100 dividido ${nDays === 1 ? "tu día hábil" : `tus ${nDays} días hábiles`}).${used === null ? "" : ` Hoy van ${used} %.`}`
+      : `Cada día hábil puede usar lo mismo, aunque te haya sobrado ayer. En automático sería ${dv.autoValue} %.${used === null ? "" : ` Hoy van ${used} %.`}`;
+    return `${ajCard("Esta semana", `<div data-usage-slot="aj">${ajUsageHtml()}</div>${ajRow("Avisarme desde", ajStp("warn", s.usageAlertPct ?? 80, "Avisarme desde", " %"), "Del 50 al 95 % de la semanal. Llega una novedad y la burbuja del widget.")}`, { span: true })}
+      ${ajCard("Presupuesto por día", `${ajStk("De la semanal", segmented("budget", [{ value: "auto", label: "Automático" }, { value: "fixed", label: "Fijo" }], dv.auto ? "auto" : "fixed", "Presupuesto por día"), budgetHelp)}${dv.auto ? "" : ajRow("Cada día hábil", ajStp("daily", dv.value, "Cada día hábil", " %"))}`)}
+      ${ajCard("Ahorro", `${ajStk("Modo ahorro", segmented("savingMode", [{ value: "auto", label: "Automático" }, { value: "always", label: "Siempre" }, { value: "never", label: "Nunca" }], s.savingMode || "auto", "Modo ahorro"), "Automático: se prende si vas más de 15 puntos adelantado en la semanal o la ventana de 5 h pasa el 80 %, y se apaga solo cuando volvés al ritmo. Prendido, lo de fondo (syncs, lecturas, turnos de sesión) usa Haiku y corre la mitad de veces; tu chat sigue con tu modelo. Con la semanal en 95 % no corro nada de fondo, lo manual sigue andando. Nunca: también saca ese corte.")}
+        ${ajStk("Conversación fría", segmented("coldPolicy", [{ value: "preguntar", label: "Preguntarme" }, { value: "esperar", label: "Esperar siempre" }], s.coldPolicy || "esperar", "Respuestas con la conversación fría"), "Después de 30 min sin hablar, la retomo en una sesión nueva con un resumen y los últimos mensajes. Preguntarme: te dejo en Te necesitan el costo estimado y vos decidís. Esperar siempre: la respuesta espera tu próximo mensaje, sin gastar.")}`)}
+      ${ajCard("Lo que hace solo", `${ajSwitch("liveChat", s.liveChat !== false, "Proceso vivo del chat", "La conversación activa queda abierta en Claude: las sesiones le contestan por SendMessage y el asistente las procesa solo, aunque no le escribas.")}
+        ${ajRow("Despertares automáticos por día", ajStp("wake", s.autoWakeDailyMax ?? 15, "Despertares automáticos por día"), `Hoy van ${wakes}. Pasado el tope, lo que contestan las sesiones espera tu próximo mensaje, sin gastar. 0 lo apaga.`)}
+        ${ajRow("Lecturas completas por día", ajStp("reads", s.fullReadDailyMax ?? 20, "Lecturas completas por día"), `Hoy van ${reads}. Cuando un aviso importante viene recortado, hago una lectura en Teams. 0 las apaga.`)}`, { span: true })}`;
   },
-  avisos(s) {
-    const people = s.importantPeople || [], groups = s.importantGroups || [];
-    return `${ajHead("Avisos", "Directos, menciones y cambios de reuniones avisan siempre. Además, estas personas y estos grupos.")}
-      <div class="field"><span class="lbl-t" id="l-people">Personas importantes</span><p class="help">Un mensaje suyo avisa en cualquier grupo. Coincide por nombre, sin mayúsculas ni tildes.</p>
-        <div class="tags" role="list" aria-labelledby="l-people">${people.map((p) => `<span class="tag" role="listitem">${esc(p)}<button type="button" data-person-del="${esc(p)}" aria-label="Quitar ${esc(p)}">${icon("x", 14)}</button></span>`).join("") || '<span class="help">Sin personas.</span>'}</div>
-        <form class="tag-add" id="person-form"><label for="person-new" class="sr-only">Agregar persona</label><input id="person-new" class="aj-in" type="text" maxlength="120" placeholder="Nombre como aparece en Teams">${btn("Agregar", { variant: "glass", attrs: "data-person-add" })}</form>
-      </div>
-      <hr class="divider">
-      <div class="field"><span class="lbl-t" id="l-groups">Grupos importantes</span><p class="help">Avisan aunque no te mencionen. Tocá "exacta" o "contiene" para cambiar cómo coincide el nombre.</p>
-        <div class="tags" role="list" aria-labelledby="l-groups">${groups.map((g) => `<span class="tag" role="listitem">${esc(g.name)}<button type="button" class="mode" data-group-mode="${esc(g.name)}" title="Cambiar a ${g.match === "contiene" ? "exacta" : "contiene"}">${g.match === "contiene" ? "contiene" : "exacta"}</button><button type="button" data-group-del="${esc(g.name)}" aria-label="Quitar ${esc(g.name)}">${icon("x", 14)}</button></span>`).join("") || '<span class="help">Sin grupos.</span>'}</div>
-        <form class="tag-add" id="grp-form"><label for="grp-new" class="sr-only">Agregar grupo</label><input id="grp-new" class="aj-in" type="text" maxlength="120" placeholder="Nombre del chat">${btn("Agregar", { variant: "glass", attrs: "data-group-add" })}</form>
-      </div>
-      <hr class="divider">
-      ${ajSwitch("widget", s.widget, "Widget de escritorio", "Ícono siempre al frente que te avisa y te deja responderle al asistente sin abrir la app.")}
-      ${ajSwitch("widgetSound", s.widgetSound !== false, "Sonido del widget", "Fuerte para el agente, Teams importante y el cierre; suave para reuniones. Si no lo abrís, se repite a los 5 min (máximo 2 veces). Clic derecho en el ícono: \"Silenciar 1 h\".")}
-      ${ajSwitch("focusMode", s.focusMode !== false, "Modo foco", "Durante una reunión del calendario te junto los avisos que no son urgentes y te los muestro todos al terminar. Pasan igual un directo de una persona importante, la preparación de la próxima reunión y el cierre del día.")}
-      ${ajSwitch("debriefPrompt", s.debriefPrompt !== false, "¿Cómo salió?", "Al terminar una reunión de Outlook te pregunto cómo salió y reparto lo que me cuentes en el plan, seguimientos, notas y borradores para Teams. Deshacer todo lo revierte de un clic.")}
-      ${ajField("briefMax", "Tope diario de briefs con Teams", ajNumber("briefMax", s.briefDailyMax ?? 6, "por día", 'min="0" max="50" step="1"'), "Con la preparación de cada reunión te armo un brief: quiénes van, lo último que hablaron en Teams, cómo vienen las sesiones y el plan. Leer Teams es una llamada corta por reunión; pasado el tope (o en el corte del 95 %) el brief sale solo con lo local. 0 nunca lee Teams.")}
-      ${segField("Burbuja para avisos de Teams", segmented("teamsBubble", [{ value: "importantes", label: "Solo importantes" }, { value: "ninguno", label: "Ninguno" }], s.teamsBubble || "importantes", "Burbuja para avisos de Teams"), "Lo que no es importante queda plegado en Novedades: sin burbuja, sin punto en el ícono y sin gastar Claude.")}`;
-  },
-  sync(s) {
-    const st = S.status || {};
-    const jobRow = (k, label, when) => {
-      const j = (st.jobs && st.jobs[k]) || {}, r = j.lastResult;
-      const last = j.running ? "Sincronizando ahora" : r ? (r.ok ? `Bien ${relTime(r.at)}${r.count != null ? `, ${r.count} ${({ calendar: ["evento", "eventos"], mail: ["mail", "mails"] }[k] || ["mención", "menciones"])[r.count === 1 ? 0 : 1]}` : ""}` : `Falló ${relTime(r.at)}: ${esc(r.error)}`) : "Nunca";
-      return `<div class="sync"><div><p class="strong">${label}</p><p class="help">${last}. ${when}</p></div>${btn(j.running ? "Sincronizando" : "Sincronizar", { variant: "glass", size: "sm", icon: "refresh", busy: j.running, attrs: `data-sync="${k}"` })}</div>`;
-    };
-    const w = (S.novedades && S.novedades.watcher) || {};
-    const watch = w.available ? `Vigilando desde ${esc(relTime(w.startedAt))}: ${w.checks} chequeos locales, ${w.found} avisos nuevos. Cero tokens mientras no llega nada.` : `No disponible${w.error ? ": " + esc(w.error) : ""}.`;
-    return `${ajHead("Sincronización", "Outlook y Teams, leídos por Claude Code con los MCP de Microsoft 365. Si algo no valida, se queda el archivo anterior.")}
-      <div class="col">
-        ${jobRow("calendar", "Calendario", "Una vez por día y cuando llega un aviso de una reunión.")}
-        ${jobRow("inbox", "Menciones en Teams", "Una vez por día, desde las 08:00.")}
-        ${jobRow("mail", "Mails de Outlook", "A la mañana y cada 2 horas hasta el cierre (cada 4 en modo ahorro).")}
-        <div class="sync"><div><p class="strong">Vigía de notificaciones</p><p class="help">${watch}</p></div>${w.available ? chip("success", "Activo", { live: true }) : chip("neutral", "Apagado")}</div>
-      </div>
-      <hr class="divider">
-      ${ajSwitch("plannerTasks", s.plannerTasks !== false, "Tareas de Planner", "Los mails que manda Planner cuando te asignan una tarea o cambia una tuya se vuelven tarjetas en Te necesitan, con fecha y link. Viajan en el sync de mail: no gastan más. Apagado no armo tarjetas; las tareas quedan guardadas y aparecen si lo prendés de nuevo. Necesita las notificaciones por mail de Planner prendidas.")}`;
+  gasto() {
+    const note = "Tokens de tus sesiones de Claude Code en los últimos 7 días, leídos de sus transcripts en esta PC. Los \"efectivos\" son tokens equivalentes a entrada (cache leída x0,1, cache escrita x1,25 o x2, salida x5): se comparan dentro de un mismo modelo, no pesan igual entre modelos.";
+    if (spend.st === "load") return ajCard("Gasto", `<div aria-busy="true">${skeleton(3)}</div>`, { span: true, help: note });
+    if (spend.st === "error") return ajCard("Gasto", `<p class="help" role="alert">No pude traer el gasto: ${esc(spend.error)}</p>`, { span: true, help: note });
+    const d = spend.data || {}, tk = (n) => esc(H.formatTokens(n) || "0");
+    const eff = (b) => tk(b && b.effective);
+    const days = Math.max(1, (S.settings.workdays || []).length);
+    const sessions = d.bySession || [], projects = d.byProject || [], models = d.byModel || [];
+    const tile = (label, value, title = "") => `<div class="tile"${title ? ` title="${esc(title)}"` : ""}><span class="v">${value}</span><span class="xs muted">${label}</span></div>`;
+    const grid = sessions.length ? `<div class="sgrid" role="table" aria-label="Gasto por sesión"><div class="sg-head" role="row"><span role="columnheader">Sesión</span><span role="columnheader">Proyecto</span><span role="columnheader" class="r">Hoy</span><span role="columnheader" class="r">7 días</span><span role="columnheader" class="r">De subagentes (7 días)</span><span role="columnheader">Contexto</span></div>${sessions.map((x) => {
+      const ctx = Math.min(100, Math.round(((x.contextTokens || 0) / CONTEXT_WINDOW) * 100));
+      return `<div class="sg-row" role="row"><span role="cell" class="ellipsis strong" title="${esc(x.name || x.sessionId)}">${esc(x.name || x.sessionId.slice(0, 8))}</span><span role="cell" class="ellipsis">${esc(x.project)}</span><span role="cell" class="r mono">${eff(x.today)}</span><span role="cell" class="r mono">${eff(x.week)}</span><span role="cell" class="r mono">${eff(x.subagents && x.subagents.week)}</span><span role="cell" class="sg-ctx"><span class="tr"><i data-tone="${ctx >= 75 ? "warning" : "brand"}" style="width:${Math.max(2, ctx)}%"></i></span><span class="mono xs">${tk(x.contextTokens)}</span></span></div>`;
+    }).join("")}</div>` : '<p class="help">Sin gasto en la semana.</p>';
+    return `${ajCard("", `<div class="tiles">${tile("Hoy", `<span title="Gasto de hoy (tokens efectivos)">${eff(d.today)}</span>`)}${tile("Últimos 7 días", eff(d.week))}${tile("Promedio por día hábil", tk(Math.round(((d.week && d.week.effective) || 0) / days)))}${tile("Leído de caché (7 días)", tk(d.week && d.week.cacheRead))}</div><p class="hp">${note}</p>`, { span: true })}
+      ${ajCard("Por proyecto", projects.length ? spendBars(projects.map((p) => ({ name: p.project, value: (p.week && p.week.effective) || 0 }))) : '<p class="help">Sin gasto en la semana.</p>')}
+      ${ajCard("Por modelo", models.length ? spendBars(models.map((m) => ({ name: m.model, value: (m.week && m.week.effective) || 0, tone: spendTone(m.model) }))) : '<p class="help">Sin gasto en la semana.</p>')}
+      ${ajCard("Por sesión", grid, { span: true, help: "Tokens efectivos, con lo que gastaron los subagentes aparte." })}`;
   },
   github() {
     const g = ajGh;
-    const head = ajHead("GitHub", "Lo que miro con gh y git en tu PC. No gasta Claude y no se puede cambiar desde acá.");
-    if (g.st === "load") return `${head}<div aria-busy="true">${skeleton(3)}</div>`;
-    if (g.st === "error") return `${head}<p class="help" role="alert">No pude traer el estado de GitHub: ${esc(g.error)}</p>`;
+    if (g.st === "load") return ajCard("GitHub", `<div aria-busy="true">${skeleton(3)}</div>`, { span: true });
+    if (g.st === "error") return ajCard("GitHub", `<p class="help" role="alert">No pude traer el estado de GitHub: ${esc(g.error)}</p>`, { span: true });
     const d = g.data || {}, gh = ghStateText(d.gh), repos = d.repos || [];
-    return `${head}
-      <div class="aj-card"><div class="row between"><span class="row strong"><span class="dot" data-tone="${gh.tone}"></span>${esc(gh.text)}</span></div>
-        <p class="help">Cada ${esc(d.everyMin)} minutos mientras haya sesiones activas.</p></div>
-      <div class="field"><span class="lbl-t">Repos que se vigilan</span>
-        ${repos.length ? repos.map((r) => `<div class="sync"><div><p class="strong">${esc(r.project)}</p><p class="help mono">${esc(r.slug)}${r.branches && r.branches.length ? " · " + esc(r.branches.join(", ")) : ""}</p></div></div>`).join("") : '<p class="help">Ninguna sesión activa tiene repo de GitHub.</p>'}
-      </div>`;
-  },
-  gasto() {
-    const head = ajHead("Gasto", "Tokens de tus sesiones de Claude Code en los últimos 7 días, leídos de sus transcripts en esta PC. Los \"efectivos\" son tokens equivalentes a entrada (cache leída x0,1, cache escrita x1,25 o x2, salida x5): se comparan dentro de un mismo modelo, no pesan igual entre modelos.");
-    if (spend.st === "load") return `${head}<div aria-busy="true">${skeleton(3)}</div>`;
-    if (spend.st === "error") return `${head}<p class="help" role="alert">No pude traer el gasto: ${esc(spend.error)}</p>`;
-    const d = spend.data || {}, tk = (n) => esc(H.formatTokens(n) || "0");
-    const eff = (b) => tk(b && b.effective);
-    const sessions = d.bySession || [], projects = d.byProject || [], models = d.byModel || [];
-    return `${head}
-      <div class="aj-card"><div class="row between"><span class="strong">Hoy</span><span class="mono">${eff(d.today)}</span></div>
-        <div class="row between"><span class="strong">7 días</span><span class="mono">${eff(d.week)}</span></div></div>
-      <div class="field"><span class="lbl-t">Por proyecto</span>${projects.length ? spendTable([["Proyecto"], ["Hoy", "num"], ["7 días", "num"]], projects.map((p) => [esc(p.project), eff(p.today), eff(p.week)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>
-      <div class="field"><span class="lbl-t">Por sesión</span>${sessions.length ? spendTable([["Sesión"], ["Proyecto"], ["Hoy", "num"], ["7 días", "num"], ["De subagentes (7 días)", "num"], ["Contexto", "num"]], sessions.map((x) => [esc(x.name || x.sessionId.slice(0, 8)), esc(x.project), eff(x.today), eff(x.week), eff(x.subagents && x.subagents.week), tk(x.contextTokens)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>
-      <div class="field"><span class="lbl-t">Por modelo</span>${models.length ? spendTable([["Modelo"], ["Hoy", "num"], ["7 días", "num"]], models.map((m) => [esc(m.model), eff(m.today), eff(m.week)])) : '<p class="help">Sin gasto en la semana.</p>'}</div>`;
+    return `${ajCard("Estado de gh", `<div class="row"><span class="dot" data-tone="${gh.tone}"></span><span class="strong">${esc(gh.text)}</span></div><p class="hp">Cada ${esc(d.everyMin)} minutos mientras haya sesiones activas. No gasta Claude y no se puede cambiar desde acá.</p>`, { span: true })}
+      ${ajCard("Repos que se vigilan", repos.length ? repos.map((r) => `<div class="grow-r"><div class="aj-grow"><p class="strong">${esc(r.project)}</p><p class="hp mono">${esc(r.slug)}</p></div>${r.branches && r.branches.length ? `<span class="xs muted mono">${esc(r.branches.join(", "))}</span>` : "<span></span>"}</div>`).join("") : '<p class="help">Ninguna sesión activa tiene repo de GitHub.</p>', { span: true })}`;
   },
   atajos() {
-    const row = (title, help, keys) => `<div class="sync"><div><p class="strong">${title}</p><p class="help">${help}</p></div><span class="col xs mono" style="gap:var(--space-1);text-align:right">${keys}</span></div>`;
-    return `${ajHead("Atajos", "Para manejar Lunatic sin mouse y sin abrir la ventana. Por ahora no se pueden cambiar.")}
-      ${row("Paleta y búsqueda", "Ir a una pantalla, usar una receta, buscar o pedir algo.", '<span class="kbd">Ctrl + K</span>')}
-      ${row("Abrir la burbuja del widget", "Desde cualquier app, con el campo listo para escribirle al asistente. Anda con el widget prendido.", '<span class="kbd">Ctrl + Alt + L</span>')}
-      ${row("Captura rápida", "En el chat y en la paleta, sin pasar por Claude.", "<span>nota: texto → nota de mejora</span><span>plan: texto → plan de hoy</span>")}`;
+    const row = (title, help, keys) => `<div class="krow"><div><p class="strong">${title}</p><p class="hp">${help}</p></div><span class="aj-keys">${keys}</span></div>`;
+    return ajCard("Teclas y captura rápida", `<p class="hp">Para manejar Lunatic sin mouse y sin abrir la ventana. Por ahora no se pueden cambiar.</p>
+      ${row("Paleta y búsqueda", "Ir a una pantalla, usar una receta, buscar o pedir algo.", '<span class="kbd2">Ctrl + K</span>')}
+      ${row("Abrir la burbuja del widget", "Desde cualquier app, con el campo listo para escribirle al asistente. Anda con el widget prendido.", '<span class="kbd2">Ctrl + Alt + L</span>')}
+      ${row("Captura rápida", "En el chat y en la paleta, sin pasar por Claude.", '<span class="kbd2">nota: texto</span> nota de mejora<br><span class="kbd2">plan: texto</span> plan de hoy')}`, { span: true });
   },
   apariencia(s) {
-    return `${ajHead("Apariencia")}${segField("Tema", segmented("theme", [{ value: "dark", label: "Noche" }, { value: "light", label: "Niebla" }], s.theme, "Tema"), "Noche es el principal. Niebla, para trabajar de día.")}`;
+    const th = (id, label, sub, bg, fg) => `<button type="button" class="th" role="radio" aria-checked="${s.theme === id}" data-theme-pick="${id}"><span class="thp" style="background:${bg}" aria-hidden="true"><i style="background:${fg}"></i><i style="background:${fg}"></i></span><span class="strong">${label}</span><span class="hp">${sub}</span></button>`;
+    return ajCard("Tema", `<div class="themes" role="radiogroup" aria-label="Tema">${th("dark", "Noche", "El principal.", "#14161d", "#262a36")}${th("light", "Niebla", "Para trabajar de día.", "#eef0f5", "#d9dde8")}</div>`, { span: true });
   },
   acerca() {
     const st = S.status || {};
-    return `${ajHead("Acerca de")}<dl class="dl aj-dl">
-      <dt>Versión</dt><dd class="mono">${esc(st.version || "")}</dd>
-      <dt>Server</dt><dd class="mono">${esc(location.host)}</dd>
-      <dt>Encendido</dt><dd>${esc(relTime(st.startedAt))}</dd>
-      <dt>Claude Code</dt><dd>${st.claudeBin ? "encontrado" : "<strong>no encontrado</strong>"}</dd>
-      <dt>Datos</dt><dd class="mono">${esc(st.dataDir || "asistente/data")}</dd>
-    </dl>`;
+    const row = (k, v) => `<div class="krow"><span class="muted">${k}</span><span class="mono ellipsis">${v}</span></div>`;
+    return ajCard(`${esc(S.profile.appName)} ${esc(st.version || "")}`, `${row("Versión", esc(st.version || ""))}${row("Servidor", esc(location.host))}${row("Encendido", esc(relTime(st.startedAt)))}${row("Claude Code", st.claudeBin ? "encontrado" : "<strong>no encontrado</strong>")}${row("Datos", esc(st.dataDir || "asistente/data"))}<div>${btn("Copiar estos datos", { variant: "glass", size: "sm", icon: "copy", attrs: "data-copy-about" })}</div>`, { span: true });
   },
 };
+
+function ajContext() {
+  const st = S.status || {};
+  const uv = usageView(S.usage, new Date());
+  const d = spend.data;
+  return {
+    settings: S.settings, status: st, M: AJ_MODELS, chatName: ajChatName(),
+    weeklyPct: uv.seven_day.pct, todayTokens: d && d.today ? d.today.effective : undefined,
+    repos: ajGh.st === "ok" ? ((ajGh.data && ajGh.data.repos) || []).length : undefined, ghOk: Boolean(ajGh.data && ajGh.data.gh && ajGh.data.gh.state === "ok"),
+  };
+}
+function ajNavHtml() {
+  const ctx = ajContext();
+  return AJ_GROUPS.map((g) => `<p class="anav-g">${esc(g.label)}</p>${AJ_SECS.filter((x) => x.group === g.id).map((x) => {
+    const stt = navStatus(x.id, ctx);
+    return `<button type="button" class="anav" data-aj-sec="${x.id}" aria-current="${x.id === ajSec && !ajQuery ? "true" : "false"}"><span class="l">${esc(x.label)}</span><span class="s">${esc(x.sub)}</span>${stt ? `<span class="st">${stt.tone === "neutral" ? "" : `<span class="sdot" data-t="${stt.tone}"></span>`}${esc(stt.text)}</span>` : ""}</button>`;
+  }).join("")}`).join("");
+}
+function paintAjNav() {
+  const el = $("#aj-nav");
+  if (el) el.innerHTML = ajNavHtml();
+}
+function paintAjMain() {
+  const head = $("#aj-head"), sc = $("#aj-scroll");
+  if (!head || !sc) return;
+  if (ajQuery) {
+    const res = searchAjustes(ajQuery);
+    head.innerHTML = `<div><h1 id="sec-h" tabindex="-1">Resultados</h1><p class="xs muted">Para "${esc(ajQuery)}"</p></div>`;
+    sc.innerHTML = `<div class="agrid"><div class="card" data-span="2">${res.length ? res.map((r) => `<button type="button" class="ares" data-aj-sec="${r.sec}"><span class="strong">${esc(r.label)}</span><span class="xs muted">${esc(r.secLabel)}</span></button>`).join("") : '<p class="help">No encontré ningún ajuste con eso.</p>'}</div></div>`;
+    return;
+  }
+  const sec = AJ_SECS.find((x) => x.id === ajSec) || AJ_SECS[0];
+  head.innerHTML = `<div><h1 id="sec-h" tabindex="-1">${esc(sec.label)}</h1><p class="xs muted">${esc(sec.sub)}</p></div>${sec.readOnly ? '<span class="ro">Solo lectura</span>' : ""}`;
+  sc.innerHTML = `<div class="agrid">${AJ_BODY[sec.id](S.settings)}</div>`;
+  requestAnimationFrame(() => placeThumbs(sc));
+}
 
 function renderAjustes(main) {
   document.body.dataset.fit = "1";
   const prev = $("#aj-scroll"), top = prev ? prev.scrollTop : 0;
   const f = main.contains(document.activeElement) ? document.activeElement : null;
   const fk = f && (f.id ? { name: "id", value: f.id } : [...f.attributes].find((a) => a.name.startsWith("data-") && !["data-size", "data-icon-only", "data-variant"].includes(a.name)));
-  main.innerHTML = `<div class="aj-body">
-    <nav class="lg-glass set-nav" data-level="1" aria-label="Secciones de ajustes"><p class="eyebrow">Ajustes</p>
-      ${AJ_SECS.map((x) => `<button type="button" class="set-link" data-aj-sec="${x.id}" aria-current="${x.id === ajSec ? "page" : "false"}">${icon(x.icon, 18)}<span>${x.label}</span></button>`).join("")}
-      <span class="grow"></span><p class="xs muted set-foot">Los cambios se guardan solos.</p></nav>
-    <section class="lg-glass aj-panel" data-level="1" aria-labelledby="sec-h"><div class="aj-scroll" id="aj-scroll"></div></section></div>`;
+  main.innerHTML = `<div class="ab">
+    <aside class="lg-glass colp ab-nav" data-level="1" aria-label="Secciones de ajustes">
+      <div class="ab-top"><h1 class="ptitle">Ajustes</h1><label class="sr-only" for="aj-q">Buscar un ajuste</label><input id="aj-q" class="inp" type="search" autocomplete="off" placeholder="Buscar un ajuste" value="${esc(ajQuery)}"></div>
+      <nav class="sc ab-list" id="aj-nav" aria-label="Secciones"></nav>
+      <p class="xs muted ab-foot">Todo se guarda apenas lo cambiás. Nada de esta pantalla usa Claude.</p></aside>
+    <section class="lg-glass colp amain" data-level="1" aria-labelledby="sec-h"><div class="ahead" id="aj-head"></div><div class="sc" id="aj-scroll"></div></section></div>`;
   main.onclick = ajClick;
   paintAj();
   $("#aj-scroll").scrollTop = top;
@@ -3888,29 +3914,32 @@ function renderAjustes(main) {
 function paintAj() {
   const sc = $("#aj-scroll");
   if (!sc) return;
-  sc.innerHTML = `<div class="aj-form">${AJ_BODY[ajSec](S.settings)}</div>`;
-  requestAnimationFrame(() => placeThumbs(sc));
-  bindSegmented(sc, "prov", (v) => save({ provider: v }));
-  bindSegmented(sc, "teamsBubble", (v) => save({ teamsBubble: v }));
+  paintAjNav();
+  paintAjMain();
+  const q = $("#aj-q");
+  if (q && !q.dataset.bound) {
+    q.dataset.bound = "1";
+    q.addEventListener("input", () => { ajQuery = q.value.trim(); paintAjNav(); paintAjMain(); $("#aj-scroll").scrollTop = 0; });
+    q.addEventListener("keydown", (e) => { if (e.key === "Escape" && ajQuery) { e.preventDefault(); ajQuery = ""; q.value = ""; paintAjNav(); paintAjMain(); } });
+  }
+  bindSegmented(sc, "teamsBubble", (v) => save({ teamsBubble: v }, true));
   bindSegmented(sc, "coldPolicy", (v) => save({ coldPolicy: v }));
   bindSegmented(sc, "savingMode", (v) => save({ savingMode: v }, true));
-  bindSegmented(sc, "theme", (v) => { applyTheme(v); renderSidebar(); save({ theme: v }); });
+  bindSegmented(sc, "sessionEffort", (v) => save({ sessionEffort: v }, true));
+  bindSegmented(sc, "budget", (v) => save({ dailyUsagePct: v === "auto" ? null : Math.min(STEPPERS.daily.max, Math.max(STEPPERS.daily.min, H.dailyPctView(S.settings).autoValue)) }, true));
+  for (const job of MODEL_JOBS) bindSegmented(sc, `model-${job}`, (v) => save({ models: { [job]: v } }, true));
   const on = (id, fn) => { const el = $("#" + id, sc); if (el) el.addEventListener("change", () => fn(el.value, el)); };
   on("vac", (v) => save({ vacationUntil: v || null }, true));
-  on("open", (v) => v && save({ openTime: v }));
-  on("close", (v) => v && save({ closeTime: v }));
-  if (ajSec === "proveedores") PV.load();
-  if (ajSec === "github") loadGithub();
-  if (ajSec === "gasto") loadAjSpend();
-  for (const job of MODEL_JOBS) on(`model-${job}`, (v) => save({ models: { [job]: v } }));
-  on("session-effort", (v) => save({ sessionEffort: v }));
-  for (const [id, r] of Object.entries(AJ_NUM)) on(id, (v, el) => {
-    const p = H.parseIntIn(v, r.min, r.max, { empty: r.empty });
-    const err = $(`#${id}-e`, sc);
-    el.setAttribute("aria-invalid", String(!p.ok));
-    if (err) { err.hidden = p.ok; err.textContent = p.ok ? "" : p.error; }
-    if (p.ok) save({ [r.key]: p.value }, r.key === "dailyUsagePct" || r.key === "usageAlertPct");
-  });
+  on("open", (v) => v && save({ openTime: v }, true));
+  on("close", (v) => v && save({ closeTime: v }, true));
+  if (!ajQuery) {
+    if (ajSec === "proveedores") PV.load().then(ajChatRefresh);
+    if (ajSec === "github" && ajGh.st === "load") loadGithub();
+    if (ajSec === "gasto" && spend.st === "load") loadAjSpend();
+  }
+  // Los estados de la columna izquierda que dependen de GitHub y del gasto cargan una vez, aunque no abras esa sección.
+  if (ajGh.st === "load" && ajSec !== "github") loadGithub();
+  if (spend.st === "load" && ajSec !== "gasto") loadAjSpend();
   const gf = $("#grp-form", sc);
   if (gf) gf.addEventListener("submit", (e) => { e.preventDefault(); const v = $("#grp-new", sc).value.trim(); if (v) save({ importantGroups: [...(S.settings.importantGroups || []), { name: v, match: "exacta" }] }, true); });
   const pf = $("#person-form", sc);
@@ -3922,21 +3951,26 @@ async function save(patch, rerender = false) {
     S.status = await api("GET", "/api/status");
     toast("Ajustes guardados");
     renderSidebar();
-    if (rerender) render();
+    if (rerender) render(); else paintAjNav();
   } catch (e) { toast(e.message, "danger"); render(); }
+}
+/** Lo que copia "Copiar estos datos". */
+function ajAboutText() {
+  const st = S.status || {};
+  return [`${S.profile.appName} ${st.version || ""}`.trim(), `Servidor: ${location.host}`, `Encendido: ${relTime(st.startedAt)}`, `Claude Code: ${st.claudeBin ? "encontrado" : "no encontrado"}`, `Datos: ${st.dataDir || "asistente/data"}`].join("\n");
 }
 async function ajClick(e) {
   const sec = e.target.closest("[data-aj-sec]");
   if (sec) {
     ajSec = sec.dataset.ajSec;
-    for (const l of $$("[data-aj-sec]")) l.setAttribute("aria-current", l === sec ? "page" : "false");
+    if (ajQuery) { ajQuery = ""; const q = $("#aj-q"); if (q) q.value = ""; }
     paintAj();
     $("#aj-scroll").scrollTop = 0;
     return;
   }
-  if (PV.click(e)) return;
+  if (PV.click(e)) { setTimeout(ajChatRefresh, 500); return; }
   const sw = e.target.closest("[data-switch]");
-  if (sw) { const on = sw.getAttribute("aria-checked") !== "true"; sw.setAttribute("aria-checked", String(on)); return save({ [sw.dataset.switch]: on }); }
+  if (sw) { const on = sw.getAttribute("aria-checked") !== "true"; sw.setAttribute("aria-checked", String(on)); return save({ [sw.dataset.switch]: on }, sw.dataset.switch === "active"); }
   const pm = e.target.closest("[data-personal-mode]");
   if (pm) { pm.disabled = true; return setPersonalMode(pm.dataset.personalMode === "on"); }
   const wd = e.target.closest("[data-wd]");
@@ -3944,11 +3978,18 @@ async function ajClick(e) {
     const n = +wd.dataset.wd, set = new Set(S.settings.workdays);
     if (set.has(n)) set.delete(n); else set.add(n);
     wd.setAttribute("aria-pressed", String(set.has(n)));
-    return save({ workdays: [...set] });
+    return save({ workdays: [...set] }, true);
   }
+  const sb = e.target.closest("[data-stp-dir]");
+  if (sb && !sb.disabled) {
+    const stp = sb.closest("[data-stp]"), id = stp.dataset.stp;
+    return save({ [STEPPERS[id].key]: stepValue(id, stp.dataset.v, +sb.dataset.stpDir) }, true);
+  }
+  const tp = e.target.closest("[data-theme-pick]");
+  if (tp) { applyTheme(tp.dataset.themePick); renderSidebar(); return save({ theme: tp.dataset.themePick }, true); }
   if (e.target.closest("[data-clear-vac]")) return save({ vacationUntil: null }, true);
-  if (e.target.closest("[data-daily-auto]")) return save({ dailyUsagePct: null }, true);
-  if (e.target.closest("[data-models-reset]")) return save({ models: { ...RECOMMENDED_MODELS }, sessionEffort: "medium" }, true);
+  if (e.target.closest("[data-models-reset]")) return save(resetModelsPatch(AJ_MODELS), true);
+  if (e.target.closest("[data-copy-about]")) { await copy(ajAboutText()); toast("Datos copiados", "info"); return; }
   const gd = e.target.closest("[data-group-del]");
   if (gd) return save({ importantGroups: (S.settings.importantGroups || []).filter((g) => g.name !== gd.dataset.groupDel) }, true);
   const gm = e.target.closest("[data-group-mode]");
@@ -3957,6 +3998,7 @@ async function ajClick(e) {
   if (pd) return save({ importantPeople: (S.settings.importantPeople || []).filter((p) => p !== pd.dataset.personDel) }, true);
   if (e.target.closest("[data-person-add]")) { e.preventDefault(); const pf = $("#person-form"); if (pf) pf.requestSubmit(); return; }
   if (e.target.closest("[data-group-add]")) { e.preventDefault(); const gf = $("#grp-form"); if (gf) gf.requestSubmit(); return; }
+  if (e.target.closest("[data-sync-all]")) { for (const k of ["calendar", "inbox", "mail"]) { const j = S.status && S.status.jobs && S.status.jobs[k]; if (!j || !j.running) await startSync(k); } return; }
   const sy = e.target.closest("[data-sync]");
   if (sy) return startSync(sy.dataset.sync);
   if (e.target.closest("[data-test-closing]")) { try { await api("POST", "/api/closing/test"); } catch (err) { toast(err.message, "danger"); } }

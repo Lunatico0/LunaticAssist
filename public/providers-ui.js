@@ -28,6 +28,7 @@
 // después de guardar no vuelve a pantalla, solo "····" y los últimos 4.
 
 import { mountGuia } from "./guia-ia.js";
+import { formatTokens } from "./hoy.js";
 
 const CAP_LABEL = { chat: "Chat", "busqueda-web": "Búsqueda web", imagenes: "Imágenes" };
 const CAP_OPTIONAL = ["chat", "busqueda-web", "imagenes"];
@@ -109,6 +110,148 @@ export function claudeLimitUntil(usage, now = new Date()) {
 export function fallbackNotice(ev, { prevName = "", localTime = () => "" } = {}) {
   if (!ev.from || ev.from === "claude") return `Contestó ${ev.toName}: Claude sin uso ${ev.resetsAt ? `hasta las ${hhmm(ev.resetsAt, localTime)}` : "por ahora"}.`;
   return `Contestó ${ev.toName}: ${prevName || ev.from} ${FALLBACK_WHY[ev.reason] || "falló"}.`;
+}
+
+// ---------- Ajustes reordenada: lógica pura (la testea test/ajustes-screen.test.mjs) ----------
+/** Los tres grupos de la columna izquierda. */
+export const AJ_GROUPS = [
+  { id: "trabaja", label: "Cómo trabaja" },
+  { id: "ia", label: "IA y consumo" },
+  { id: "info", label: "Información" },
+];
+/** Las 11 secciones, en el orden de la columna: línea de abajo y etiqueta "Solo lectura". */
+export const AJ_SECS = [
+  { id: "asistente", label: "Asistente", sub: "Cuándo trabaja solo y cuándo se queda quieto", group: "trabaja", icon: "power" },
+  { id: "avisos", label: "Avisos", sub: "Qué te interrumpe y qué espera", group: "trabaja", icon: "alert" },
+  { id: "sync", label: "Sincronización", sub: "Calendario, Teams, Outlook y Planner", group: "trabaja", icon: "refresh" },
+  { id: "proveedores", label: "Proveedores de IA", sub: "Con qué IA hablás en el chat", group: "ia", icon: "sparkle" },
+  { id: "modelos", label: "Modelos", sub: "Qué modelo usa cada trabajo", group: "ia", icon: "agents" },
+  { id: "uso", label: "Uso y límites", sub: "Topes por día y ahorro", group: "ia", icon: "clock" },
+  { id: "gasto", label: "Gasto", sub: "Tokens de los últimos 7 días", group: "ia", icon: "chart", readOnly: true },
+  { id: "github", label: "GitHub", sub: "Qué repos mira", group: "info", icon: "external", readOnly: true },
+  { id: "atajos", label: "Atajos", sub: "Teclas y captura rápida", group: "info", icon: "sliders", readOnly: true },
+  { id: "apariencia", label: "Apariencia", sub: "Tema Noche o Niebla", group: "info", icon: "moon" },
+  { id: "acerca", label: "Acerca de", sub: "Versión y servidor", group: "info", icon: "info", readOnly: true },
+];
+
+/** Cada clave de settings y la sección donde está su control. */
+export const SETTING_CONTROLS = {
+  active: "asistente", workdays: "asistente", vacationUntil: "asistente", openTime: "asistente", closeTime: "asistente", prepLeadMinutes: "asistente", feed: "asistente",
+  provider: "proveedores", autoFallback: "proveedores", providers: "proveedores",
+  models: "modelos", sessionEffort: "modelos",
+  usageAlertPct: "uso", dailyUsagePct: "uso", savingMode: "uso", coldPolicy: "uso", liveChat: "uso", autoWakeDailyMax: "uso", fullReadDailyMax: "uso",
+  importantPeople: "avisos", importantGroups: "avisos", widget: "avisos", widgetSound: "avisos", teamsBubble: "avisos", focusMode: "avisos", debriefPrompt: "avisos", briefDailyMax: "avisos",
+  plannerTasks: "sync", theme: "apariencia",
+};
+/** Claves sin control a propósito: alias viejos de models, el proveedor OpenAI viejo (hoy es parte de providers) y una versión interna. */
+export const SETTING_EXEMPT = ["claudeModel", "syncModel", "wakeModel", "openai", "importanceVersion"];
+
+/** [sección, etiqueta] de cada ajuste que busca el buscador. */
+export const AJ_INDEX = [
+  ["asistente", "Asistente activo"], ["asistente", "Sin trabajo hoy"], ["asistente", "Días hábiles"], ["asistente", "Hora de inicio"], ["asistente", "Hora de cierre"],
+  ["asistente", "De vacaciones hasta"], ["asistente", "Anticipación de la preparación"], ["asistente", "Probar el aviso de cierre"], ["asistente", "Feed de commits"],
+  ["avisos", "Personas importantes"], ["avisos", "Grupos importantes"], ["avisos", "Widget de escritorio"], ["avisos", "Sonido del widget"],
+  ["avisos", "Burbuja para avisos de Teams"], ["avisos", "Modo foco"], ["avisos", "¿Cómo salió?"], ["avisos", "Briefs con Teams por día"],
+  ["sync", "Calendario"], ["sync", "Menciones en Teams"], ["sync", "Mails de Outlook"], ["sync", "Sincronizar todo"], ["sync", "Vigía de notificaciones"], ["sync", "Tareas de Planner"],
+  ["proveedores", "Chat"], ["proveedores", "Pasar sola a la siguiente"], ["proveedores", "Orden de los proveedores"], ["proveedores", "Poner la clave"],
+  ["modelos", "Modelo de Chat"], ["modelos", "Lectura de Teams y Outlook"], ["modelos", "Despertar sesión"], ["modelos", "Brief de reunión"], ["modelos", "Modelo de ¿Cómo salió?"],
+  ["modelos", "Repaso del viernes"], ["modelos", "Sesiones de proyecto"], ["modelos", "Esfuerzo de las sesiones de proyecto"], ["modelos", "Volver a lo recomendado"],
+  ["uso", "Esta semana"], ["uso", "Avisarme desde"], ["uso", "Presupuesto por día"], ["uso", "Modo ahorro"], ["uso", "Conversación fría"],
+  ["uso", "Proceso vivo del chat"], ["uso", "Despertares automáticos por día"], ["uso", "Lecturas completas por día"],
+  ["gasto", "Hoy"], ["gasto", "Últimos 7 días"], ["gasto", "Por proyecto"], ["gasto", "Por modelo"], ["gasto", "Por sesión"],
+  ["github", "Repos que se vigilan"],
+  ["atajos", "Paleta y búsqueda"], ["atajos", "Abrir la burbuja del widget"], ["atajos", "Captura rápida"],
+  ["apariencia", "Tema Noche"], ["apariencia", "Tema Niebla"],
+  ["acerca", "Versión"], ["acerca", "Servidor"], ["acerca", "Copiar estos datos"],
+];
+
+/** Para buscar: minúsculas y sin tildes. */
+export const normSearch = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
+/** Hasta 12 ajustes que coinciden con q por su nombre o por el de su sección: [{ sec, label, secLabel }]. */
+export function searchAjustes(q, max = 12) {
+  const n = normSearch(q);
+  if (!n) return [];
+  const secLabel = Object.fromEntries(AJ_SECS.map((s) => [s.id, s.label]));
+  const out = [];
+  for (const [sec, label] of AJ_INDEX) {
+    if (normSearch(label).includes(n) || normSearch(secLabel[sec]).includes(n)) out.push({ sec, label, secLabel: secLabel[sec] });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Topes de cada selector − valor +: clave que guarda, mínimo, máximo y paso. */
+export const STEPPERS = {
+  prep: { key: "prepLeadMinutes", min: 5, max: 60, step: 5 },
+  warn: { key: "usageAlertPct", min: 50, max: 95, step: 5 },
+  daily: { key: "dailyUsagePct", min: 5, max: 40, step: 1 },
+  wake: { key: "autoWakeDailyMax", min: 0, max: 20, step: 1 },
+  reads: { key: "fullReadDailyMax", min: 0, max: 12, step: 1 },
+  briefs: { key: "briefDailyMax", min: 0, max: 10, step: 1 },
+};
+/** El valor que sigue al tocar − (dir -1) o + (dir 1): un paso, siempre dentro de mínimo y máximo. */
+export function stepValue(id, current, dir) {
+  const { min, max, step } = STEPPERS[id];
+  const n = Number.isFinite(Number(current)) ? Number(current) : min;
+  return Math.min(max, Math.max(min, n + dir * step));
+}
+
+/** M = { RECOMMENDED_MODELS, MODEL_JOBS, modelFor } de lib/models.mjs (se pasa para no importarlo desde acá). */
+export function modelsChanged(settings, M) {
+  const s = settings || {};
+  if (s.sessionEffort && s.sessionEffort !== "medium") return true;
+  return M.MODEL_JOBS.some((job) => M.modelFor(s, job) !== M.RECOMMENDED_MODELS[job]);
+}
+/** Lo que guarda "Volver a lo recomendado". */
+export const resetModelsPatch = (M) => ({ models: { ...M.RECOMMENDED_MODELS }, sessionEffort: "medium" });
+
+/** Quiénes contestan el chat, en orden: Claude (si es el principal) y los proveedores prendidos con clave. */
+export function chatChain(settings, providers) {
+  const names = [];
+  if ((settings || {}).provider !== "openai") names.push("Claude");
+  for (const p of providers || []) {
+    const st = p.status || {};
+    if (p.activo && (st.keySaved || st.keySource === "env")) names.push(p.nombre);
+  }
+  return names;
+}
+/** El texto de la tarjeta Chat. */
+export function chatLine(chain, autoFallback) {
+  if (!chain.length) return "No hay ninguna IA prendida con clave: el chat no va a contestar.";
+  const first = `Hoy el chat lo contesta ${chain[0]}.`;
+  return chain.length > 1 && autoFallback ? `${first} Si se queda sin uso, sigue ${chain[1]}.` : first;
+}
+
+/** Resumen del horario: "Arranca a las 09:00 y te pregunta el cierre a las 18:00, de lunes a viernes." */
+export function hoursHelp(s) {
+  const days = [...new Set((s && s.workdays) || [])];
+  const lv = days.length === 5 && [1, 2, 3, 4, 5].every((d) => days.includes(d));
+  const when = lv ? "de lunes a viernes" : days.length === 1 ? "1 día por semana" : `${days.length} días por semana`;
+  return `Arranca a las ${(s && s.openTime) || "09:00"} y te pregunta el cierre a las ${(s && s.closeTime) || "18:00"}, ${when}.`;
+}
+
+/** Estado a la derecha de cada sección: { text, tone } o null. ctx trae lo que ya tiene la app cargado. */
+export function navStatus(id, ctx = {}) {
+  const st = ctx.status || {};
+  switch (id) {
+    case "asistente": {
+      if (!(ctx.settings || {}).active) return { text: "Apagado", tone: "danger" };
+      if (st.assistant && st.assistant.on === false) return { text: "Libre hoy", tone: "warning" };
+      return { text: "Activo", tone: "success" };
+    }
+    case "sync": {
+      const n = Object.values(st.jobs || {}).filter((j) => j && j.lastResult && j.lastResult.ok === false).length;
+      return n ? { text: `${n} ${n === 1 ? "falla" : "fallas"}`, tone: "warning" } : { text: "Al día", tone: "success" };
+    }
+    case "proveedores": return ctx.chatName ? { text: ctx.chatName, tone: "neutral" } : { text: "Ninguna", tone: "warning" };
+    case "modelos": return modelsChanged(ctx.settings, ctx.M) ? { text: "Cambiado", tone: "warning" } : null;
+    case "uso": return typeof ctx.weeklyPct === "number" ? { text: `${ctx.weeklyPct} %`, tone: "neutral" } : null;
+    case "gasto": { const t = formatTokens(ctx.todayTokens); return t ? { text: t, tone: "neutral" } : null; }
+    case "github": return typeof ctx.repos === "number" ? { text: `${ctx.repos} ${ctx.repos === 1 ? "repo" : "repos"}`, tone: ctx.ghOk ? "success" : "warning" } : null;
+    case "acerca": return st.version ? { text: String(st.version), tone: "neutral" } : null;
+    default: return null;
+  }
 }
 
 function provSlug(nombre, taken) {
