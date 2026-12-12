@@ -46,6 +46,24 @@ test("el umbral de cerca del fondo es 160 px y lo usan el redibujo y el streamin
   assert.match(src, /if \(isNearBottom\(msgs\)\) msgs\.scrollTop = msgs\.scrollHeight/);
 });
 
+test("keepChatBottom: al escribir, si estabas al fondo el scroll vuelve al fondo aunque el navegador lo haya recortado", () => {
+  const start = src.indexOf("function keepChatBottom(");
+  assert.ok(start >= 0, "public/app.js tiene keepChatBottom");
+  const close = /\r?\n}\r?\n/g;
+  close.lastIndex = start;
+  const m = close.exec(src);
+  const keep = new Function("isNearBottom", `${src.slice(start, m.index + m[0].length)}; return keepChatBottom;`)((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 160);
+  const el = { scrollHeight: 2000, clientHeight: 600, scrollTop: 1400 };
+  keep(el, () => { el.scrollTop = 1380; el.clientHeight = 560; el.scrollHeight = 2000; }); // el recorte lo dejó 60 px arriba
+  assert.equal(el.scrollTop, 2000, "vuelve al fondo");
+  const far = { scrollHeight: 4000, clientHeight: 600, scrollTop: 500 };
+  keep(far, () => { far.clientHeight = 560; });
+  assert.equal(far.scrollTop, 500, "leyendo arriba no se mueve (eso lo ajusta anchorChatBottom)");
+  let ran = 0; keep(null, () => { ran++; });
+  assert.equal(ran, 1, "sin chat igual corre el resize");
+  assert.match(src, /const grow = \(\) => keepChatBottom\(msgs,/, "el autosize del cuadro pasa por keepChatBottom");
+});
+
 // anchorChatBottom: el cuadro y la bandeja crecen abajo y no tapan lo último que veías.
 function loadAnchor() {
   const start = src.indexOf("function anchorChatBottom(");
