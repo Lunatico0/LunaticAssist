@@ -852,6 +852,14 @@ body[data-fit] .content { flex: 1; min-height: 0; max-width: none; padding: 0; o
 .msg-sources p { margin: 0 0 2px; }
 .msg-sources ol { margin: 0; padding-left: 22px; }
 .msg-sources a { color: var(--brand-ink); overflow-wrap: anywhere; }
+.md-imgs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0; }
+.md-img { margin: 0; max-width: 220px; }
+.md-img a { display: block; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); cursor: zoom-in; }
+.md-img a:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+.md-img img { display: block; max-width: 100%; max-height: 180px; width: auto; margin: 0 auto; }
+.md-img figcaption { margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--ink); overflow-wrap: anywhere; }
+.img-lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: rgba(0, 0, 0, .78); cursor: zoom-out; }
+.img-lightbox img { max-width: 100%; max-height: 100%; background: #fff; border-radius: var(--radius-sm); }
 .msg-gens { display: flex; flex-direction: column; gap: var(--space-2); }
 .msg-gen { display: block; max-width: 100%; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); }
 .msg-gen img { display: block; max-width: 100%; height: auto; }

@@ -249,6 +249,7 @@ function render(src, plain) {
       const r = readList(lines, i);
       i = r.next;
       out.push(listsHtml(r.items, 0, r.items.length));
+      if (!plain) { const figs = imageFigures(localImagePaths(r.items.map((it) => it.text).join("\n"))); if (figs) out.push(figs); }
       continue;
     }
     if (!line.trim()) { i++; continue; }
@@ -256,8 +257,34 @@ function render(src, plain) {
     while (i < lines.length && lines[i].trim() && !startsBlock(i)) para.push(lines[i++]);
     if (!para.length) para.push(lines[i++]);
     out.push(`<p>${para.map(inline).join("<br>")}</p>`);
+    if (!plain) { const figs = imageFigures(localImagePaths(para.join("\n"))); if (figs) out.push(figs); }
   }
   return out.join("");
+}
+
+// ---------- imágenes locales (rutas absolutas a un png, jpg, jpeg, gif o webp) ----------
+const IMG_EXT = "(?:png|jpe?g|gif|webp)";
+// "[Imagen adjunta: <ruta>]" admite espacios en la ruta; una ruta suelta de Windows (C:\... o C:/...) no.
+const IMG_TAGGED = new RegExp(`\\[Imagen adjunta:\\s*([A-Za-z]:[\\\\/][^\\]\\n]*?\\.${IMG_EXT})\\s*\\]`, "gi");
+const IMG_BARE = new RegExp(`(?<![A-Za-z0-9])[A-Za-z]:[\\\\/][^\\s"'<>|?*\\]\\[\`]+?\\.${IMG_EXT}(?![A-Za-z0-9_])`, "gi");
+
+/** Rutas absolutas de imágenes en el texto (en orden, sin repetir). Solo busca; el server decide si las sirve. */
+export function localImagePaths(text) {
+  const s = String(text || "");
+  const found = [];
+  const add = (p) => { const t = p.trim(); if (t && !found.includes(t)) found.push(t); };
+  for (const m of s.matchAll(IMG_TAGGED)) add(m[1]);
+  for (const m of s.replace(IMG_TAGGED, " ").matchAll(IMG_BARE)) add(m[0]);
+  return found;
+}
+
+/** Miniaturas (que se agrandan al hacer clic) con la ruta chica debajo. Cadena vacía si no hay rutas. */
+export function imageFigures(paths) {
+  if (!paths || !paths.length) return "";
+  return `<div class="md-imgs">${paths.map((p) => {
+    const url = `/api/local-image?path=${encodeURIComponent(p)}`;
+    return `<figure class="md-img"><a href="${esc(url)}" target="_blank" rel="noopener" data-img-zoom title="Agrandar la imagen"><img src="${esc(url)}" alt="Imagen" loading="lazy"></a><figcaption class="mono">${esc(p)}</figcaption></figure>`;
+  }).join("")}</div>`;
 }
 
 /** Saca los bloques ```asistente-action (completos o a medio escribir) del texto visible. */

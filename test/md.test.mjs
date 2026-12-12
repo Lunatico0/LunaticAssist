@@ -102,3 +102,21 @@ test("codeBlocks y quoteBlocks usan la misma detección de cerca que render", ()
   assert.deepEqual(quoteBlocks(src), ["sí es cita"]);
   assert.equal((h.match(/data-copy-quote=/g) || []).length, 1);
 });
+
+// imágenes locales
+import { localImagePaths, imageFigures } from "../public/md.js";
+test("localImagePaths: línea [Imagen adjunta: ...] (con espacios) y rutas sueltas de Windows, sin repetir", () => {
+  const t = String.raw`[Imagen adjunta: E:\Workspace\Mi Carpeta\qr hair.png]` + "\nTambién `E:/Workspace/x/a.JPG` y " + String.raw`E:\tmp\b.webp` + ", de nuevo E:/Workspace/x/a.JPG.";
+  assert.deepEqual(localImagePaths(t), [String.raw`E:\Workspace\Mi Carpeta\qr hair.png`, "E:/Workspace/x/a.JPG", String.raw`E:\tmp\b.webp`]);
+  assert.deepEqual(localImagePaths("sin imágenes, ni " + String.raw`E:\a\notas.txt` + " ni https://x.com/a.png"), []);
+});
+test("renderMarkdown: una ruta de imagen muestra la miniatura con la ruta chica; en citas y código no", () => {
+  const h = renderMarkdown("Probá este QR:\n" + String.raw`[Imagen adjunta: E:\Workspace\qr.png]`);
+  assert.match(h, /<img src="\/api\/local-image\?path=E%3A%5CWorkspace%5Cqr\.png"/);
+  assert.match(h, /data-img-zoom/);
+  assert.match(h, /<figcaption class="mono">E:\\Workspace\\qr\.png<\/figcaption>/);
+  assert.match(renderMarkdown("- QR: E:/Workspace/a.gif"), /<ul>.*<\/ul><div class="md-imgs">/);
+  assert.doesNotMatch(renderMarkdown("```\nE:/Workspace/a.png\n```"), /md-img/);
+  assert.doesNotMatch(renderMarkdown("> E:/Workspace/a.png"), /<img/);
+  assert.equal(imageFigures([]), "");
+});

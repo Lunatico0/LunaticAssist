@@ -28,6 +28,7 @@ import { projectFromSessionName } from "./lib/transcripts.mjs";
 import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened } from "./lib/actions-io.mjs";
 import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay } from "./lib/queue.mjs";
 import os from "node:os";
+import { readLocalImage, localImageRoots } from "./lib/localimage.mjs";
 import { EMPTY_SESSIONS, applySessionEvent, listSessions } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
@@ -2611,6 +2612,13 @@ const server = http.createServer(async (req, res) => {
       if (!p || !existsSync(p)) return json(res, 404, { error: "No existe esa imagen." });
       res.writeHead(200, { "Content-Type": contentTypeFor(p), "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=31536000, immutable" });
       return res.end(await readFile(p));
+    }
+    // Imagen local que aparece en un mensaje (ruta absoluta): solo lectura y solo bajo carpetas permitidas.
+    if (m === "GET" && pathname === "/api/local-image") {
+      const r = await readLocalImage(url.searchParams.get("path"), localImageRoots({ attachDir: ATTACH_DIR, tmp: os.tmpdir() }));
+      if (!r.ok) return json(res, r.status, { error: r.error });
+      res.writeHead(200, { "Content-Type": r.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=60" });
+      return res.end(r.buf);
     }
     if (cm && m === "POST" && cm[2]) return chatSend(res, cm[1], await readBody(req));
 
