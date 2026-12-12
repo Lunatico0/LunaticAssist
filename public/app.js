@@ -5,7 +5,7 @@ import { ghostFor, tabComplete, createDrafts } from "/suggest.js";
 import * as T from "/lib/time.mjs";
 import { computePrep, describePrep } from "/lib/prep.mjs";
 import { usageView, usageSummary, savingState, savingText, staleText, workHours } from "/lib/usage.mjs";
-import { MODEL_JOBS, RECOMMENDED_MODELS, modelFor } from "/lib/models.mjs";
+import { MODEL_JOBS, RECOMMENDED_MODELS, modelFor, sessionFallbackModel } from "/lib/models.mjs";
 import * as H from "/hoy.js";
 import { paletteItems } from "/palette.js";
 import { createActivityMarker } from "/deckread.js";
@@ -3221,7 +3221,7 @@ function sesSummaryHtml(s) {
     ? `<ol class="stl">${tl.map((e) => `<li><span class="mono xs muted">${esc(clockHM(e.at))}</span><span class="d" data-tone="${e.tone}" aria-hidden="true"></span><span>${esc(e.text)}</span></li>`).join("")}</ol>`
     : `<p class="sm muted">Todavía no hizo nada hoy. Acá aparecen sus respuestas, commits y corridas de CI.</p>`;
   const set = S.settings || {};
-  const modelV = s.model ? MODEL_NAME[s.model] || s.model : `Según Ajustes (${MODEL_NAME[modelFor(set, "session")] || modelFor(set, "session")})`;
+  const modelV = s.model ? MODEL_NAME[s.model] || s.model : `Según Ajustes (${modelFor(set, "session") === "auto" ? `Automático, ${MODEL_NAME[sessionFallbackModel(set)]}` : MODEL_NAME[modelFor(set, "session")] || modelFor(set, "session")})`;
   const effV = s.effort ? ((EFFORTS.find((x) => x.value === s.effort) || {}).label || s.effort) : `Según Ajustes (${(EFFORTS.find((x) => x.value === (set.sessionEffort || "medium")) || EFFORTS[1]).label})`;
   const by = s.openedBy === "usuario" ? "Vos" : s.openedBy === "asistente" ? "El asistente" : "Desde su terminal";
   const opened = s.openedAt ? `${by}, ${relTime(s.openedAt)}` : by;
@@ -3277,7 +3277,7 @@ function openProjects() {
 /** Nueva sesión (diálogo modal): proyecto, qué tiene que hacer, modelo y esfuerzo (los de Ajustes por defecto). */
 function openNewSessionDialog() {
   const set = S.settings || {};
-  const defModel = modelFor(set, "session"), defEffort = set.sessionEffort || "medium";
+  const defModel = sessionFallbackModel(set), defEffort = set.sessionEffort || "medium";
   const st = { project: S.ses.newProject || "", model: defModel, effort: defEffort };
   const models = ["sonnet", "opus"];
   if (!models.includes(defModel)) models.unshift(defModel);
@@ -4300,8 +4300,10 @@ let ajQuery = "";
 /** Etiquetas en criollo para cada trabajo de lib/models.mjs MODEL_JOBS, en el orden de la lista de Modelos. */
 const MODEL_LABEL = { chat: "Chat", sync: "Lectura de Teams y Outlook", wake: "Despertar sesión", brief: "Brief de reunión", debrief: "¿Cómo salió?", weekly: "Repaso del viernes", session: "Sesiones de proyecto" };
 const MODEL_ORDER = ["chat", "sync", "wake", "brief", "debrief", "weekly", "session"];
-const MODEL_NAME = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
+const MODEL_NAME = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus", auto: "Automático" };
 const MODEL_CHOICES = [{ value: "haiku", label: "Haiku" }, { value: "sonnet", label: "Sonnet" }, { value: "opus", label: "Opus" }];
+/** Sesiones de proyecto: Automático (el asistente elige en cada session.open) además de los tres fijos. */
+const SESSION_MODEL_CHOICES = [{ value: "auto", label: "Automático" }, ...MODEL_CHOICES];
 const AJ_MODELS = { RECOMMENDED_MODELS, MODEL_JOBS, modelFor };
 const EFFORTS = [
   { value: "low", label: "Bajo", help: "Piensa poco antes de actuar. Rinde más el uso, pero se equivoca más en cambios grandes." },
@@ -4428,7 +4430,7 @@ const AJ_BODY = {
     const changed = modelsChanged(s, AJ_MODELS);
     const rows = MODEL_ORDER.map((job) => {
       const cur = modelFor(s, job), rec = RECOMMENDED_MODELS[job];
-      return `<div class="mrow" data-model-row="${job}"><div><span class="strong">${esc(MODEL_LABEL[job])}</span>${cur !== rec ? '<span class="chg">Cambiado</span>' : ""}<p class="hp">Recomendado: ${esc(MODEL_NAME[rec] || rec)}</p></div>${segmented(`model-${job}`, MODEL_CHOICES, cur, `Modelo de ${MODEL_LABEL[job]}`, "sm")}</div>`;
+      return `<div class="mrow" data-model-row="${job}"><div><span class="strong">${esc(MODEL_LABEL[job])}</span>${cur !== rec ? '<span class="chg">Cambiado</span>' : ""}<p class="hp">Recomendado: ${esc(MODEL_NAME[rec] || rec)}${job === "session" ? ". Lo elige el asistente según la tarea; el fijo vale solo si no lo elige" : ""}</p></div>${segmented(`model-${job}`, job === "session" ? SESSION_MODEL_CHOICES : MODEL_CHOICES, cur, `Modelo de ${MODEL_LABEL[job]}`, "sm")}</div>`;
     }).join("");
     const eff = EFFORTS.find((x) => x.value === (s.sessionEffort || "medium")) || EFFORTS[1];
     return `${ajCard("Modelo por tipo de trabajo", rows, { span: true, help: "Haiku es el más barato y Opus el que más piensa. En modo ahorro, Lectura de Teams y Outlook, Despertar sesión y Brief de reunión bajan a Haiku; los demás no cambian.", right: changed ? btn("Volver a lo recomendado", { variant: "glass", size: "sm", attrs: "data-models-reset" }) : "" })}

@@ -183,6 +183,8 @@ test("openSession: a.model y a.effort mandan; si no, los ajustes; si no, sonnet 
   const run = (a, settings) => { const spawn = fakeSpawn(); openSession({ type: "session.open", project: "mi blog", prompt: "x", ...a }, { ...deps(), spawn, claudeBin: CLAUDE, wtBin: WT, settings }); return spawn.calls[0].args.slice(8, 12); };
   assert.deepEqual(run({ model: "opus", effort: "high" }, { models: { session: "haiku" }, sessionEffort: "low" }), ["--model", "opus", "--effort", "high"]);
   assert.deepEqual(run({}, { models: { session: "haiku" }, sessionEffort: "low" }), ["--model", "haiku", "--effort", "low"]);
+  assert.deepEqual(run({}, { models: { session: "auto" } }), ["--model", "sonnet", "--effort", "medium"], "Automático: respaldo sonnet");
+  assert.deepEqual(run({ model: "haiku" }, { models: { session: "opus" } }), ["--model", "haiku", "--effort", "medium"], "el fijo no pisa lo que trae session.open");
   assert.deepEqual(run({}, {}), ["--model", "sonnet", "--effort", "medium"]);
   assert.deepEqual(run({}, undefined), ["--model", "sonnet", "--effort", "medium"]);
 });

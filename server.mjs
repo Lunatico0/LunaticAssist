@@ -14,7 +14,7 @@ import { LiveChat, wakeAllowed, countWake, assistantName, liveDecision, applyWak
 import { extractSuggestions } from "./public/suggest.js";
 import { stripActionBlocks } from "./public/md.js";
 import { assistantStatus, dueJobs, closingDecision, applyClosingAnswer, liveBlockReason, JOBS, applyWorkToday, applyPersonalMode, weeklyDue, WEEKLY_WEEKDAY, workFlowOn, workdayKey, isOnWorkday } from "./lib/schedule.mjs";
-import { modelFor, effectiveModel, DEFAULT_SESSION_EFFORT } from "./lib/models.mjs";
+import { modelFor, sessionFallbackModel, effectiveModel, DEFAULT_SESSION_EFFORT } from "./lib/models.mjs";
 import { parseOpenRequest, resolveSessionDir } from "./lib/opensession.mjs";
 import { localDateKey, localTime, zonedParts, addDays } from "./lib/time.mjs";
 import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs";
@@ -2463,7 +2463,7 @@ const server = http.createServer(async (req, res) => {
         name = uniqueSessionName(path.win32.basename(resolveSessionDir({ project: pr.project })), Object.values(reg.sessions || {}).map((x) => x.name));
       } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
       const set = await getSettings();
-      openMeta.set(sessionKey(name), { model: pr.model || modelFor(set, "session"), effort: pr.effort || set.sessionEffort || DEFAULT_SESSION_EFFORT });
+      openMeta.set(sessionKey(name), { model: pr.model || sessionFallbackModel(set), effort: pr.effort || set.sessionEffort || DEFAULT_SESSION_EFFORT });
       const action = { type: "session.open", project: pr.project, prompt: pr.text, name, ...(pr.model ? { model: pr.model } : {}), ...(pr.effort ? { effort: pr.effort } : {}) };
       const r = await applyAction(action, { by: "user", convId });
       if (!r.ok) { openMeta.delete(sessionKey(name)); return json(res, 400, { error: r.error }); }

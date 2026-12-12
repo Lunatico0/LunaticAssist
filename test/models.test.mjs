@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 process.env.ASISTENTE_DATA = mkdtempSync(path.join(tmpdir(), "asis-models-"));
-const { modelFor, effectiveModel, MODEL_JOBS, RECOMMENDED_MODELS } = await import("../lib/models.mjs");
+const { modelFor, sessionFallbackModel, effectiveModel, MODEL_JOBS, RECOMMENDED_MODELS } = await import("../lib/models.mjs");
 const { saveSettings, getSettings } = await import("../lib/store.mjs");
 const { savingState, backgroundSettings } = await import("../lib/usage.mjs");
 
@@ -19,7 +19,7 @@ test("MODEL_JOBS y RECOMMENDED_MODELS: un recomendado por cada trabajo", () => {
   assert.equal(RECOMMENDED_MODELS.brief, "sonnet");
   assert.equal(RECOMMENDED_MODELS.debrief, "sonnet");
   assert.equal(RECOMMENDED_MODELS.weekly, "sonnet");
-  assert.equal(RECOMMENDED_MODELS.session, "sonnet");
+  assert.equal(RECOMMENDED_MODELS.session, "auto", "sesiones: Automático es el recomendado");
 });
 
 test("modelFor: sin nada guardado devuelve el recomendado de ese trabajo", () => {
@@ -119,8 +119,22 @@ test("effectiveModel: Pensar más fuerza opus, con o sin ahorro", () => {
   assert.equal(effectiveModel({ models: { chat: "haiku" } }, "chat", { saving: true, think: true }), "opus");
 });
 
-test("modelFor session: sonnet por defecto, y el guardado gana", () => {
-  assert.equal(modelFor({}, "session"), "sonnet");
-  assert.equal(modelFor({ claudeModel: "opus" }, "session"), "sonnet", "sin alias viejo");
+test("modelFor session: automático por defecto, y el guardado gana", () => {
+  assert.equal(modelFor({}, "session"), "auto");
+  assert.equal(modelFor({ claudeModel: "opus" }, "session"), "auto", "sin alias viejo");
   assert.equal(modelFor({ models: { session: "haiku" } }, "session"), "haiku");
+});
+
+test("sessionFallbackModel: Automático cae a sonnet; un modelo fijo vale solo como respaldo", () => {
+  assert.equal(sessionFallbackModel({}), "sonnet");
+  assert.equal(sessionFallbackModel(null), "sonnet");
+  assert.equal(sessionFallbackModel({ models: { session: "auto" } }), "sonnet");
+  assert.equal(sessionFallbackModel({ models: { session: "opus" } }), "opus");
+  assert.equal(sessionFallbackModel({ models: { session: "haiku" } }), "haiku");
+  assert.equal(sessionFallbackModel({ models: { session: "algo-raro" } }), "sonnet");
+});
+
+test("settings.models.session acepta auto y se guarda", async () => {
+  await saveSettings({ models: { session: "auto" } });
+  assert.equal((await getSettings()).models.session, "auto");
 });

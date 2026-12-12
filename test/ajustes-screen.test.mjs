@@ -159,3 +159,11 @@ test("barras del gasto: la columna del número tiene ancho fijo para que todas l
   assert.match(nm, /tabular-nums/);
   assert.match(nm, /text-align: right/);
 });
+
+test("Modelos: la fila de sesiones ofrece Automático y el reset la deja en auto", () => {
+  assert.ok(appSrc.includes("SESSION_MODEL_CHOICES"), "app.js define las opciones de sesión");
+  assert.ok(appSrc.includes('SESSION_MODEL_CHOICES = [{ value: "auto", label: "Automático" }, ...MODEL_CHOICES]'), "Automático primero");
+  assert.equal(resetModelsPatch(M).models.session, "auto");
+  assert.equal(modelsChanged({ models: {} }, M), false, "sin guardar nada: es auto, no cambiado");
+  assert.equal(modelsChanged({ models: { session: "sonnet" } }, M), true);
+});
