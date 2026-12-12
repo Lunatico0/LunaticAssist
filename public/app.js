@@ -1,6 +1,6 @@
 // UI del asistente en JS vanilla sobre Lunatic Glass. Sin build: módulos ES.
 import { icon } from "/icons.js";
-import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures } from "/md.js";
+import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures, stripImageTags, installImageZoom } from "/md.js";
 import { ghostFor, tabComplete, createDrafts } from "/suggest.js";
 import * as T from "/lib/time.mjs";
 import { computePrep, describePrep } from "/lib/prep.mjs";
@@ -2189,29 +2189,17 @@ function msgHtml(m, _i, list = []) {
   // Nota local (heldNote): llegó una respuesta y el turno no corrió (modo ahorro, fría, tope); no pasó por Claude.
   if (m.role === "notice") return `<div class="msg" data-role="notice" data-id="${esc(m.id)}"><div class="bubble md">${renderMarkdown(m.content)}</div><div class="meta">${esc(relTime(m.ts))} · nota sin Claude, no gastó uso</div></div>`;
   if (m.role === "agent") return `<div class="msg" data-role="agent" data-id="${esc(m.id)}"><div class="agent-head">${icon("agents", 16)}<span>Respuesta de <strong class="mono">${esc(m.from)}</strong>${m.project ? ` · ${esc(m.project)}` : ""}</span></div><div class="bubble md">${renderMarkdown(m.content)}</div><div class="meta">${esc(relTime(m.ts))} · ${m.source === "transcript" ? "rescatada de los transcripts" : m.source === "vivo" ? "llegó por SendMessage al proceso vivo" : "llegó al inbox"}${m.source === "vivo" ? " · el asistente la procesó solo" : m.delivered ? " · el asistente ya la vio" : " · el asistente la ve en tu próximo mensaje"}</div></div>`;
-  if (m.role === "user") return `<div class="msg" data-role="user">${msgAttachments(m)}${m.content ? `<div class="bubble">${esc(m.content)}</div>${imageFigures(localImagePaths(m.content))}` : ""}<div class="meta">${esc(relTime(m.ts))}</div></div>`;
+  if (m.role === "user") {
+    const figs = imageFigures(localImagePaths(m.content));
+    const text = figs ? stripImageTags(m.content).trim() : m.content;
+    return `<div class="msg" data-role="user">${msgAttachments(m)}${text ? `<div class="bubble">${esc(text)}</div>` : ""}${figs}<div class="meta">${esc(relTime(m.ts))}</div></div>`;
+  }
   const alert = m.status === "error" || m.status === "limit"
     ? `<div class="lg-alert" data-tone="${m.status === "limit" ? "warning" : "danger"}" role="alert"><span class="lg-alert-icon">${icon("alert")}</span><div class="lg-alert-body"><p class="lg-alert-title">${m.status === "limit" ? "Claude se quedó sin uso" : "No pude responder"}</p><p class="lg-alert-text">${esc(m.error || "")}${m.status === "limit" && m.resetsAt ? ` Vuelve ${esc(relTime(m.resetsAt))}.` : ""}${m.status === "limit" ? " Podés pasar al proveedor alternativo arriba o activar el fallback automático en Ajustes." : ""}</p>${H.repairOffer(m, list) ? `<div class="lg-alert-actions">${btn("Reparar y reintentar", { variant: "glass", size: "sm", icon: "refresh", attrs: `data-repair="${esc(m.id)}" title="Arranca una sesión limpia para esta conversación y vuelve a mandar tu último mensaje"` })}</div>` : ""}</div></div>` : "";
   return `<div class="msg" data-role="assistant" data-id="${esc(m.id)}"><div class="bubble md">${m.content ? renderMarkdown(stripActionBlocks(m.content)) : ""}</div>${msgImages(m)}${msgSources(m)}${actionChips(m)}${alert}<div class="meta">${icon("sparkle", 14)}${esc(provLabel(m))}${m.quick ? ' <span class="msg-tag">consulta rápida</span>' : ""} · ${esc(relTime(m.ts))}${H.formatUsd(m.cost) ? ` <span class="mono">· ${esc(H.formatUsd(m.cost))}</span>` : ""}${m.status === "cancelled" ? " · detenido" : ""}${m.content ? `<button type="button" class="copy-msg" data-copy-msg="${esc(m.id)}" aria-label="Copiar la respuesta completa">${icon("copy", 14)}<span>Copiar respuesta</span></button>` : ""}</div></div>`;
 }
-/** Imagen local de un mensaje agrandada sobre el chat; se cierra con un clic o con Esc. */
-function zoomImage(src) {
-  const box = document.createElement("div");
-  box.className = "img-lightbox";
-  box.setAttribute("role", "dialog");
-  box.setAttribute("aria-label", "Imagen agrandada");
-  const img = document.createElement("img");
-  img.src = src; img.alt = "Imagen agrandada";
-  box.appendChild(img);
-  const close = () => { box.remove(); document.removeEventListener("keydown", onKey, true); };
-  const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
-  box.addEventListener("click", close);
-  document.addEventListener("keydown", onKey, true);
-  document.body.appendChild(box);
-}
+installImageZoom(); // una vez: agranda las miniaturas locales en cualquier pantalla
 async function chatClick(e) {
-  const zoom = e.target.closest("[data-img-zoom]");
-  if (zoom) { e.preventDefault(); zoomImage(zoom.getAttribute("href")); return; }
   if (e.target.closest("[data-full-resume]")) {
     // Un solo uso y por conversación: el próximo mensaje retoma la sesión original con todo el contexto.
     const id = S.chat.conv && S.chat.conv.id;

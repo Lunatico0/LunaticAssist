@@ -256,8 +256,10 @@ function render(src, plain) {
     const para = [];
     while (i < lines.length && lines[i].trim() && !startsBlock(i)) para.push(lines[i++]);
     if (!para.length) para.push(lines[i++]);
-    out.push(`<p>${para.map(inline).join("<br>")}</p>`);
-    if (!plain) { const figs = imageFigures(localImagePaths(para.join("\n"))); if (figs) out.push(figs); }
+    const figs = plain ? "" : imageFigures(localImagePaths(para.join("\n")));
+    const shown = figs ? para.map(stripImageTags).filter((l) => l.trim()) : para;
+    if (shown.length) out.push(`<p>${shown.map(inline).join("<br>")}</p>`);
+    if (figs) out.push(figs);
   }
   return out.join("");
 }
@@ -269,6 +271,11 @@ const IMG_TAGGED = new RegExp(`\\[Imagen adjunta:\\s*([A-Za-z]:[\\\\/][^\\]\\n]*
 const IMG_BARE = new RegExp(`(?<![A-Za-z0-9])[A-Za-z]:[\\\\/][^\\s"'<>|?*\\]\\[\`]+?\\.${IMG_EXT}(?![A-Za-z0-9_])`, "gi");
 
 /** Rutas absolutas de imágenes en el texto (en orden, sin repetir). Solo busca; el server decide si las sirve. */
+/** Saca la marca "[Imagen adjunta: ...]" de una línea: la miniatura ya la muestra. */
+export function stripImageTags(text) {
+  return String(text || "").replace(IMG_TAGGED, "").replace(/[ \t]+$/, "");
+}
+
 export function localImagePaths(text) {
   const s = String(text || "");
   const found = [];
@@ -283,7 +290,7 @@ export function imageFigures(paths) {
   if (!paths || !paths.length) return "";
   return `<div class="md-imgs">${paths.map((p) => {
     const url = `/api/local-image?path=${encodeURIComponent(p)}`;
-    return `<figure class="md-img"><a href="${esc(url)}" target="_blank" rel="noopener" data-img-zoom title="Agrandar la imagen"><img src="${esc(url)}" alt="Imagen" loading="lazy"></a><figcaption class="mono">${esc(p)}</figcaption></figure>`;
+    return `<figure class="md-img"><a href="${esc(url)}" data-img-zoom title="Agrandar la imagen"><img src="${esc(url)}" alt="Imagen" loading="lazy"></a><figcaption class="mono" title="${esc(p)}">${esc(p)}</figcaption></figure>`;
   }).join("")}</div>`;
 }
 
@@ -293,4 +300,30 @@ export function stripActionBlocks(text) {
     .replace(/```asistente-action[\s\S]*?```\n?/g, "")
     .replace(/```asistente-?a?c?t?i?o?n?[\s\S]*$/, "")
     .replace(/```a?s?i?s?t?e?n?t?e?$/, (m) => (m.length > 3 ? "" : m));
+}
+
+/** Agranda las imágenes locales (a[data-img-zoom]) en cualquier parte de la página: un solo oyente en el documento, en captura. */
+export function installImageZoom(doc = document) {
+  const zoom = (src) => {
+    const box = doc.createElement("div");
+    box.className = "img-lightbox";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Imagen agrandada");
+    const img = doc.createElement("img");
+    img.src = src; img.alt = "Imagen agrandada";
+    box.appendChild(img);
+    const close = () => { box.remove(); doc.removeEventListener("keydown", onKey, true); };
+    const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
+    box.addEventListener("click", close);
+    doc.addEventListener("keydown", onKey, true);
+    doc.body.appendChild(box);
+    return box;
+  };
+  doc.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest && e.target.closest("[data-img-zoom]");
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    zoom(a.getAttribute("href"));
+  }, true);
+  return zoom;
 }

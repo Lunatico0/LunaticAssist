@@ -114,9 +114,53 @@ test("renderMarkdown: una ruta de imagen muestra la miniatura con la ruta chica;
   const h = renderMarkdown("Probá este QR:\n" + String.raw`[Imagen adjunta: E:\Workspace\qr.png]`);
   assert.match(h, /<img src="\/api\/local-image\?path=E%3A%5CWorkspace%5Cqr\.png"/);
   assert.match(h, /data-img-zoom/);
-  assert.match(h, /<figcaption class="mono">E:\\Workspace\\qr\.png<\/figcaption>/);
+  assert.match(h, /<figcaption class="mono" title="E:\\Workspace\\qr\.png">E:\\Workspace\\qr\.png<\/figcaption>/);
   assert.match(renderMarkdown("- QR: E:/Workspace/a.gif"), /<ul>.*<\/ul><div class="md-imgs">/);
   assert.doesNotMatch(renderMarkdown("```\nE:/Workspace/a.png\n```"), /md-img/);
   assert.doesNotMatch(renderMarkdown("> E:/Workspace/a.png"), /<img/);
   assert.equal(imageFigures([]), "");
+});
+
+import { stripImageTags, installImageZoom } from "../public/md.js";
+test("la línea [Imagen adjunta: ...] no queda como texto: solo la miniatura y la ruta chica", () => {
+  const solo = renderMarkdown(String.raw`[Imagen adjunta: E:\Workspace\qr.png]`);
+  assert.doesNotMatch(solo, /Imagen adjunta/);
+  assert.doesNotMatch(solo, /<p>/, "sin texto restante no queda un párrafo vacío");
+  const con = renderMarkdown("Probá este QR:\n" + String.raw`[Imagen adjunta: E:\Workspace\qr.png]` + "\nfin");
+  assert.match(con, /<p>Probá este QR:<br>fin<\/p>/);
+  assert.doesNotMatch(con, /Imagen adjunta/);
+  assert.match(con, /<figcaption class="mono" title="E:\\Workspace\\qr\.png">E:\\Workspace\\qr\.png<\/figcaption>/);
+  assert.equal(stripImageTags(String.raw`a [Imagen adjunta: E:\x\y.png]  `), "a");
+  assert.match(renderMarkdown("```\n[Imagen adjunta: E:/a.png]\n```"), /Imagen adjunta/, "en código se deja tal cual");
+});
+
+test("el enlace de la miniatura no abre pestaña ni ventana: lo toma el visor", () => {
+  assert.doesNotMatch(renderMarkdown("E:/Workspace/a.png"), /target=/);
+});
+
+test("installImageZoom: un clic en la miniatura, aunque nazca después, abre el visor; clic o Esc lo cierran", () => {
+  const listeners = {};
+  const body = { kids: [], appendChild(n) { this.kids.push(n); n.remove = () => { this.kids = this.kids.filter((k) => k !== n); }; } };
+  const mk = (tag) => ({ tag, attrs: {}, kids: [], className: "", setAttribute(k, v) { this.attrs[k] = v; }, appendChild(n) { this.kids.push(n); }, addEventListener(t, f) { (this.l ||= {})[t] = f; } });
+  const doc = { body, createElement: mk, addEventListener(t, f, cap) { (listeners[t] ||= []).push({ f, cap }); }, removeEventListener(t, f) { listeners[t] = (listeners[t] || []).filter((x) => x.f !== f); } };
+  installImageZoom(doc);
+  const click = listeners.click.find((x) => x.cap);
+  assert.ok(click, "el oyente de clic va en captura sobre el documento");
+  let prevented = false;
+  const link = { getAttribute: () => "/api/local-image?path=E%3A%2Fa.png" };
+  const target = { closest: (sel) => (sel === "[data-img-zoom]" ? link : null) };
+  click.f({ target, preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.ok(prevented);
+  assert.equal(body.kids.length, 1);
+  assert.equal(body.kids[0].className, "img-lightbox");
+  assert.equal(body.kids[0].kids[0].src, "/api/local-image?path=E%3A%2Fa.png");
+  const esc = listeners.keydown[0].f;
+  esc({ key: "Escape", stopPropagation() {} });
+  assert.equal(body.kids.length, 0, "Esc cierra");
+  click.f({ target, preventDefault() {}, stopPropagation() {} });
+  body.kids[0].l.click();
+  assert.equal(body.kids.length, 0, "el clic en el visor cierra");
+  const other = { closest: () => null };
+  click.f({ target: other, preventDefault() { throw new Error("no debía"); }, stopPropagation() {} });
+  assert.equal(body.kids.length, 0, "un clic en otra cosa no hace nada");
 });
