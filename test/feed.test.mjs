@@ -297,3 +297,157 @@ test("resolveFeedDir: en test, una carpeta fuera del temporal no se abre (datos 
   const tmp = path.join(tmpdir(), "asis-feed-x");
   assert.equal(resolveFeedDir({ env: {}, profile: { feed: { dir: tmp } }, test: true }), tmp);
 });
+
+// ---------- rediseño de la pestaña Feed: resúmenes, estado del logoff y watch ----------
+
+import { monthRange, logoffStateOf } from "../lib/feed.mjs";
+import { utimesSync } from "node:fs";
+
+const bufEntry = (date, project, title = "t") => ({ date, project, title, bullets: [], ts: `${date}T10:00:00.000Z` });
+
+test("monthRange da el primer y último día del mes", () => {
+  assert.deepEqual(monthRange("2026-12"), { from: "2026-12-01", to: "2026-12-31" });
+  assert.deepEqual(monthRange("2026-02"), { from: "2026-02-01", to: "2026-02-28" });
+  assert.deepEqual(monthRange("2028-02"), { from: "2028-02-01", to: "2028-02-29" });
+});
+
+test("monthCounts: buffer y archivo, gana el buffer, días sin commits ausentes", async () => {
+  const { feed, dir, archivePath } = setup();
+  writeFileSync(path.join(dir, "commits.json"), JSON.stringify({ entries: [
+    bufEntry("2026-12-10", "Kiosko POS"), bufEntry("2026-12-10", "Tienda App"), bufEntry("2026-12-11", "Kiosko POS"),
+  ] }));
+  writeFileSync(archivePath, [
+    "# December 10, 2026", "", "## Otro", "", "### del txt 1", "", "### del txt 2", "", "### del txt 3", "",
+    "# December 3, 2026", "", "## Otro", "", "### a", "", "### b", "",
+    "# November 30, 2026", "", "## Otro", "", "### fuera del mes", "",
+  ].join("\n"));
+  assert.deepEqual(await feed.monthCounts("2026-12"), { "2026-12-03": 2, "2026-12-10": 2, "2026-12-11": 1 });
+  assert.deepEqual(await feed.monthCounts("2026-10"), {});
+});
+
+test("daySummaries cuenta proyectos con la clave tolerante", async () => {
+  const { feed, dir } = setup();
+  writeFileSync(path.join(dir, "commits.json"), JSON.stringify({ entries: [
+    bufEntry("2026-12-10", "Kiosko POS"), bufEntry("2026-12-10", "Kio-sko  pos"), bufEntry("2026-12-10", "Tienda App"),
+    bufEntry("2026-12-09", "Tienda App"), bufEntry("2026-12-20", "Tienda App"),
+  ] }));
+  assert.deepEqual(await feed.daySummaries("2026-12-09", "2026-12-10"), {
+    "2026-12-09": { count: 1, projects: 1 },
+    "2026-12-10": { count: 3, projects: 2 },
+  });
+});
+
+test("el archivo se cachea por mtime y tamaño: reescribirlo cambia el resultado", async () => {
+  const { feed, archivePath } = setup();
+  writeFileSync(archivePath, "# December 3, 2026\n\n## P\n\n### a\n");
+  assert.deepEqual(await feed.monthCounts("2026-12"), { "2026-12-03": 1 });
+  const first = await feed.readArchiveEntries();
+  assert.equal(await feed.readArchiveEntries(), first, "sin cambios devuelve el mismo parseo");
+  writeFileSync(archivePath, "# December 3, 2026\n\n## P\n\n### a\n\n### b\n\n### c\n");
+  assert.deepEqual(await feed.monthCounts("2026-12"), { "2026-12-03": 3 });
+  // mismo tamaño, otro mtime: también se relee
+  writeFileSync(archivePath, "# December 4, 2026\n\n## P\n\n### a\n\n### b\n\n### c\n");
+  const t = new Date(Date.now() + 5000);
+  utimesSync(archivePath, t, t);
+  assert.deepEqual(await feed.monthCounts("2026-12"), { "2026-12-04": 3 });
+});
+
+test("logoffStateOf: los cuatro casos", () => {
+  assert.equal(logoffStateOf({ points: 0, hasFinal: false, finalStale: false }), "vacio");
+  assert.equal(logoffStateOf({ points: 2, hasFinal: false, finalStale: false }), "armando");
+  assert.equal(logoffStateOf({ points: 2, hasFinal: true, finalStale: false }), "final");
+  assert.equal(logoffStateOf({ points: 2, hasFinal: true, finalStale: true }), "viejo");
+});
+
+test("getLogoffState: vacío, armando, final y viejo con horas", async () => {
+  const { feed, dir } = setup();
+  let st = feed.getLogoffState();
+  assert.equal(st.state, "vacio");
+  assert.equal(st.points, 0);
+  assert.equal(st.md, "");
+  assert.equal(st.finalAt, null);
+  assert.equal(st.final, null);
+
+  await feed.addLogoffItem({ project: "Kiosko POS", id: "a", md: "- Uno\n  - sub" });
+  await feed.addLogoffItem({ project: "Tienda App", id: "b", md: "- Dos" });
+  await feed.setLogoffNext({ project: "Tienda App", md: "Deploy" });
+  st = feed.getLogoffState();
+  assert.equal(st.state, "armando");
+  assert.equal(st.points, 2, "el bloque Next no cuenta");
+  assert.equal(st.md, "## Logging off\n\n#### Kiosko POS\n\n- Uno\n  - sub\n\n#### Tienda App\n\n- Dos\n- Next:\n  - Deploy\n");
+  assert.equal(st.hasFinal, false);
+  const file = path.join(dir, "logoff.json");
+  assert.match(readJson(file).projects[0].items[0].at, /^\d{4}-\d{2}-\d{2}T/);
+
+  // Reemplazar un ítem le renueva `at`.
+  const raw = readJson(file);
+  raw.projects[0].items[0].at = "2020-01-01T00:00:00.000Z";
+  writeFileSync(file, JSON.stringify(raw));
+  await feed.addLogoffItem({ project: "Kiosko POS", id: "a", md: "- Uno v2" });
+  assert.notEqual(readJson(file).projects[0].items[0].at, "2020-01-01T00:00:00.000Z");
+
+  await feed.writeLogoff("## Logging off\n\n- pulido\n");
+  st = feed.getLogoffState();
+  assert.equal(st.state, "final");
+  assert.equal(st.md, "## Logging off\n\n- pulido\n");
+  assert.equal(st.final, "## Logging off\n\n- pulido\n");
+  assert.match(st.finalAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(readJson(file).finalAt, st.finalAt);
+  assert.deepEqual(st.after, []);
+
+  // Viejo: un ítem anterior al final, uno sin `at` (cuenta como anterior) y uno posterior.
+  await feed.addLogoffItem({ project: "Tienda App", id: "c", md: "- Tres\n  - detalle" });
+  const r2 = readJson(file);
+  r2.finalAt = "2026-12-12T18:00:00.000Z";
+  r2.projects[0].items[0].at = "2026-12-12T17:00:00.000Z";
+  delete r2.projects[1].items.find((i) => i.id === "b").at;
+  r2.projects[1].items.find((i) => i.id === "c").at = "2026-12-12T19:00:00.000Z";
+  writeFileSync(file, JSON.stringify(r2));
+  st = feed.getLogoffState();
+  assert.equal(st.state, "viejo");
+  assert.equal(st.md, "## Logging off\n\n- pulido\n", "en viejo, md es el final");
+  assert.equal(st.points, 3);
+  assert.deepEqual(st.after, [{ project: "Tienda App", text: "Tres" }]);
+});
+
+test("getLogoffState: archivo viejo sin finalAt ni at", () => {
+  const { feed, dir } = setup();
+  writeFileSync(path.join(dir, "logoff.json"), JSON.stringify({ date: TODAY, markdown: "## Logging off\n\n- viejo\n", updatedAt: "x" }));
+  const st = feed.getLogoffState();
+  assert.equal(st.state, "final");
+  assert.equal(st.finalAt, null);
+  assert.equal(st.points, 0);
+});
+
+test("watch avisa al cambiar commits.json y logoff.json, no por un .lock ni por otro archivo", async () => {
+  const { feed, dir } = setup();
+  let n = 0;
+  const close = feed.watch(() => { n++; });
+  try {
+    writeFileSync(path.join(dir, "commits.lock"), "x");
+    writeFileSync(path.join(dir, "flush.log"), "x");
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(n, 0);
+    writeFileSync(path.join(dir, "commits.json"), "{}");
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(n >= 1, "commits.json avisa");
+    const before = n;
+    writeFileSync(path.join(dir, "logoff.json"), "{}");
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(n > before, "logoff.json avisa");
+  } finally {
+    close();
+  }
+  const after = n;
+  writeFileSync(path.join(dir, "commits.json"), "{ }");
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(n, after, "cerrado no avisa");
+});
+
+test("watch sobre una carpeta que no existe no tira y devuelve un close", () => {
+  const { base } = setup();
+  const feed = createFeed({ dir: path.join(base, "no-existe"), today: () => TODAY });
+  const close = feed.watch(() => {});
+  assert.equal(typeof close, "function");
+  close();
+});

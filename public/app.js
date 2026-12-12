@@ -4151,6 +4151,7 @@ function connectEvents() {
       if (S.route === "ajustes") paintAj();
     }
     else if (ev.type === "queue") { await loadQueue(); renderTopbar(); if (onHoy()) paintLeft(); }
+    else if (ev.type === "feed") window.dispatchEvent(new CustomEvent("feed-change")); // feed.js recarga lo suyo
     else if (ev.type === "sessions") {
       if (S.route === "sesiones") await refreshSesiones();
       else { await loadSessions(); if (onHoy()) paintLeft(); }

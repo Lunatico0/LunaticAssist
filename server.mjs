@@ -2835,6 +2835,7 @@ server.listen(PORT, HOST, () => {
   // Teams commits feed: backup diario al arrancar y volcado automático de los días anteriores.
   FEED.backup().catch(() => {});
   if (AUTO) { setTimeout(FEED.flushTick, 60000); setInterval(FEED.flushTick, 10 * 60000); }
+  FEED.watch(() => broadcast({ type: "feed" })); // la pestaña Feed se recarga sola cuando cambian sus archivos
 });
 
 process.on("SIGINT", () => shutdown("sigint"));

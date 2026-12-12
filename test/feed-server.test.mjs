@@ -252,3 +252,88 @@ test("createFeedService: flushTick y backup no hacen nada con isOn false, y sí 
   assert.deepEqual(await none.state(), { configured: false, on: true, enabled: false });
   assert.equal(await none.flushTick(), null);
 });
+
+// ---------- rediseño de la pestaña Feed: month, recent y logoff con estado ----------
+
+test("feed: month cuenta commits por día de un mes, recent da los días hábiles, logoff trae estado", { timeout: 60000 }, async () => {
+  await withServer(4747, {}, async ({ url, dir, archive, log }) => {
+    const today = localDateKey();
+    const ym = today.slice(0, 7);
+    writeFileSync(path.join(dir, "commits.json"), store([entry(today, "uno"), entry(today, "dos", "Tienda App"), entry(`${ym}-01`, "primero")]));
+    writeFileSync(archive, "# January 5, 2026\n\n## Otro\n\n### del txt\n\n### del txt 2\n");
+
+    let r = await get(url, `/api/feed/month?ym=${ym}`);
+    assert.equal(r.status, 200, log());
+    assert.equal(r.body[today], 2);
+    assert.equal(r.body[`${ym}-01`], 1);
+    r = await get(url, "/api/feed/month?ym=2026-01");
+    assert.deepEqual(r.body, { "2026-01-05": 2 });
+    r = await get(url, "/api/feed/month?ym=2026-13");
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.body, { error: "ym debe ser AAAA-MM." });
+    r = await get(url, "/api/feed/month");
+    assert.equal(r.status, 400);
+
+    r = await get(url, "/api/feed/recent?n=6");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.today, today);
+    assert.equal(r.body.days.length, 6);
+    for (const d of r.body.days) {
+      const wd = new Date(`${d.date}T12:00:00Z`).getUTCDay();
+      assert.ok(wd >= 1 && wd <= 5, `${d.date} es hábil`);
+    }
+    const dates = r.body.days.map((d) => d.date);
+    assert.deepEqual(dates, [...dates].sort().reverse(), "más nuevo primero");
+    const wdToday = new Date(`${today}T12:00:00Z`).getUTCDay();
+    if (wdToday >= 1 && wdToday <= 5) assert.deepEqual(r.body.days[0], { date: today, count: 2, projects: 2 });
+    r = await get(url, "/api/feed/recent");
+    assert.equal(r.body.days.length, 6, "por defecto 6");
+    r = await get(url, "/api/feed/recent?n=500");
+    assert.equal(r.body.days.length, 31);
+    r = await get(url, "/api/feed/recent?n=0");
+    assert.equal(r.body.days.length, 1);
+
+    // logoff vacío (sin archivo) y armando
+    r = await get(url, "/api/feed/logoff");
+    assert.equal(r.body.state, "vacio");
+    assert.equal(r.body.points, 0);
+    assert.equal(r.body.html, "");
+    writeFileSync(path.join(dir, "logoff.json"), JSON.stringify({
+      date: today, markdown: "x", updatedAt: "2026-12-12T10:00:00.000Z",
+      projects: [{ name: "Kiosko POS", items: [{ id: "a", md: "- Uno", at: "2026-12-12T10:00:00.000Z" }], next: null }],
+      final: null, finalStale: false,
+    }));
+    r = await get(url, "/api/feed/logoff");
+    assert.equal(r.body.state, "armando");
+    assert.equal(r.body.points, 1);
+    assert.equal(r.body.finalAt, null);
+    assert.deepEqual(r.body.after, []);
+    assert.equal(r.body.md, "## Logging off\n\n#### Kiosko POS\n\n- Uno\n");
+    assert.match(r.body.html, /<h4>Kiosko POS<\/h4>/);
+  });
+});
+
+test("feed apagado: month y recent dan 409", { timeout: 60000 }, async () => {
+  await withServer(4748, { feedDir: false }, async ({ url }) => {
+    for (const p of ["/api/feed/month?ym=2026-12", "/api/feed/recent"]) {
+      const r = await get(url, p);
+      assert.equal(r.status, 409, p);
+      assert.equal(r.body.enabled, false);
+    }
+  });
+});
+
+test("createFeedService.watch: sin carpeta devuelve un close vacío, con carpeta avisa", async () => {
+  const none = createFeedService({ env: {}, profile: {}, test: false, isOn: async () => true });
+  assert.equal(typeof none.watch(() => {}), "function");
+  const base = mkdtempSync(path.join(tmpdir(), "asis-feedwatch-"));
+  const dir = path.join(base, "teams-commits");
+  mkdirSync(dir);
+  const svc = createFeedService({ env: { ASISTENTE_FEED_DIR: dir, ASISTENTE_FEED_ARCHIVE: path.join(base, "w.txt") }, profile: {}, test: false, isOn: async () => true });
+  let n = 0;
+  const close = svc.watch(() => { n++; });
+  writeFileSync(path.join(dir, "commits.json"), "{}");
+  await new Promise((r) => setTimeout(r, 900));
+  close();
+  assert.ok(n >= 1);
+});

@@ -30,7 +30,14 @@ Antes: un server aparte (`teams-commits/server.mjs`, puerto 4517) más una tarea
 - `GET /api/feed/status` `{ enabled, dir, today }`
 - `GET /api/feed/days` `{ days, today }`
 - `GET /api/feed/day?date=` `{ date, source, groups, html, md, count }`
-- `GET /api/feed/logoff` `{ date, today, exists, md, html, updatedAt, hasFinal, finalStale }`
+- `GET /api/feed/logoff` `{ date, today, exists, md, html, updatedAt, hasFinal, finalStale, state, points, finalAt, after }`:
+  `state` es `vacio | armando | final | viejo`; `points` son los ítems de primer nivel (sin los bloques Next);
+  `finalAt` es la hora del final (null en archivos viejos); `after` (solo en `viejo`) son los ítems `{ project, text }`
+  posteriores al final. `md` es el final en `final` y `viejo`, lo armado de los ítems en `armando`, y "" en `vacio`.
+  Cada ítem de `logoff.json` guarda `at` (ISO) y el archivo guarda `finalAt`.
+- `GET /api/feed/month?ym=AAAA-MM` `{ "2026-12-01": 6, ... }`: commits por día del mes, solo días con commits (400 si `ym` es inválido).
+- `GET /api/feed/recent?n=6` `{ today, days: [{ date, count, projects }] }`: los n días hábiles más recientes (n de 1 a 31), del más nuevo al más viejo.
+- Evento `{ type: "feed" }` por el canal SSE cuando cambia `commits*` o `logoff*` en la carpeta del feed (debounce de 300 ms).
 - `POST /api/feed/archive {date}` `{ ok, archived }` (400 sin entradas)
 - `POST /api/feed/flush` `{ archived: [{date, archived}], logoffCleared }`
 - Feed apagado: 409 `{ error, enabled: false }` (salvo status).
