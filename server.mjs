@@ -22,7 +22,7 @@ import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
 import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction, setColdSessions } from "./lib/chat.mjs";
 import { scanSpend, summarizeSpend, coldSessions } from "./lib/spend.mjs";
 import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_TEXT_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
-import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote } from "./lib/sessionturn.mjs";
+import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote, retryDelayMs } from "./lib/sessionturn.mjs";
 import { validateReply, isDuplicateReply, importRepliesFromTimeline, replyKey } from "./lib/agentinbox.mjs";
 import { projectFromSessionName } from "./lib/transcripts.mjs";
 import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened } from "./lib/actions-io.mjs";
@@ -419,6 +419,21 @@ async function routeReply(item, queued = null) {
   if (!cold && !queued) await leaveHeldNote(item.convId, [reply], d, settings).catch((e) => console.error("nota:", e));
   if (d.action === "cap") await capNotice(settings);
 }
+// Reintentos del turno de sesión que falló: convId -> intentos hechos. El texto crudo ya está en el chat
+// y sigue pendiente; si se agotan los intentos, lo entrega el próximo mensaje del usuario.
+const sessionRetries = new Map();
+const sessionRetryTimers = new Map();
+function scheduleSessionRetry(convId) {
+  const n = sessionRetries.get(convId) || 0;
+  const ms = retryDelayMs(n);
+  if (ms == null) { sessionRetries.delete(convId); console.log(`${liveStamp()} turno de sesión: sin más reintentos, queda para tu próximo mensaje`); return; }
+  sessionRetries.set(convId, n + 1);
+  if (sessionRetryTimers.has(convId)) return;
+  const t = setTimeout(() => { sessionRetryTimers.delete(convId); sessionTurns.notify(convId); }, ms);
+  if (t.unref) t.unref();
+  sessionRetryTimers.set(convId, t);
+  console.log(`${liveStamp()} turno de sesión: falló, reintento ${n + 1} en ${Math.round(ms / 1000)} s`);
+}
 /** Corre el turno de sesión de una conversación: resumen en el chat, costo, tope y aviso al widget. */
 async function runSessionFor(convId) {
   const explicit = explicitTurns.get(convId) || null;
@@ -458,7 +473,12 @@ async function runSessionFor(convId) {
   // (el mensaje del usuario) corre este turno a propósito mientras retiene la cola.
   if (!explicit && (chatBusy() || live.busy)) { sessionTurns.notify(convId); return; }
   let r;
-  try { r = await runSessionTurn({ convId, settings, saving: await savingOn() }); } catch (e) { if (explicit) await reopenResolved(explicit.itemId); throw e; }
+  try { r = await runSessionTurn({ convId, settings, saving: await savingOn() }); } catch (e) { if (explicit) await reopenResolved(explicit.itemId); if (!explicit) scheduleSessionRetry(convId); throw e; }
+  // Falló (sin red, error de la API): las respuestas siguen pendientes, se reintenta con espera creciente.
+  // Resumió o no había nada: se borra la cuenta.
+  const attempt = sessionRetries.get(convId) || 0;
+  if (r.status === "error" && !explicit) scheduleSessionRetry(convId);
+  else if (r.status !== "busy") sessionRetries.delete(convId);
   // "Procesar ahora" que no llegó a procesar (turno con error u ocupado): el ítem vuelve a abrirse.
   if (explicit && (r.status === "error" || r.status === "busy")) await reopenResolved(explicit.itemId);
   if (r.status === "busy") { if (!explicit) sessionTurns.notify(convId); return; }
@@ -469,7 +489,8 @@ async function runSessionFor(convId) {
   // Solo gasta del tope el turno que resumió: uno con error deja el texto crudo y no se cobra.
   if (wakeCounts({ status: r.status, explicit: Boolean(explicit) })) await updateState((s) => ({ ...s, liveWakes: countWake(s.liveWakes, today) }));
   broadcast({ type: "chat-updated", convId, from: "agent" });
-  notifyWidget(noticeFromWake(r.msg));
+  // Un reintento que vuelve a fallar no repite el aviso crudo: ya salió con el primer error.
+  if (!(r.status === "error" && attempt > 0)) notifyWidget(noticeFromWake(r.msg));
   console.log(`${liveStamp()} turno de sesión: ${r.count} respuesta(s) de ${r.msg.from} por ${r.live ? "el vivo" : "--resume"}, ${r.status}${typeof r.cost === "number" ? `, US$ ${r.cost.toFixed(3)}` : ""}${r.msg.error ? ` (${r.msg.error})` : ""}`);
 }
 /** Reabre un ítem resuelto cuando lo que lo resolvió falló ("Procesar ahora", acción local); si ya no está resuelto, no hace nada. */
@@ -1493,13 +1514,16 @@ async function receiveReply(reply, source, preferredConv) {
     return doc;
   });
   if (dup) { await artifactReplied(reply, true); return { duplicate: true }; }
-  await artifactReplied(item, false);
+  // Lo que sigue no puede impedir que la respuesta llegue al chat: cada paso falla solo.
+  await artifactReplied(item, false).catch((e) => console.error("artifact:", e));
   const sdoc = await recordSessions([{ type: "in", name: item.from, project: item.project, at: item.at, summary: item.title || null, text: item.text }]).catch((e) => console.error("sesiones:", e));
   // La sesión contestó: git en su carpeta (3.2), sin esperar. gh queda para la vuelta de 5 minutos.
   const sent = sdoc && sdoc.sessions && sdoc.sessions[sessionKey(item.from)];
   if (sent && sent.cwd) gitWatch.refreshDir(sent.cwd).then(() => broadcast({ type: "sessions" })).catch((e) => console.error("git:", e));
   const queued = needsQueueItem(item) ? await addReplyItem(item).catch((e) => { console.error("cola:", e); return null; }) : null;
-  await appendAgentReply(item.convId, item);
+  // El texto crudo va al chat antes que nada que dependa de la red; un fallo de disco se reintenta una vez.
+  const appended = await appendAgentReply(item.convId, item).catch(() => appendAgentReply(item.convId, item)).catch((e) => { console.error("chat (respuesta de sesión):", e); return null; });
+  if (!appended) console.error(`chat: la respuesta de ${item.from} quedó solo en el buzón (agent-inbox.json), no en la conversación ${item.convId}`);
   broadcast({ type: "chat-updated", convId: item.convId, from: "agent" });
   broadcast({ type: "agent-reply", item });
   await routeReply(item, queued).catch((e) => { console.error("turno de sesión:", e); notifyWidget(replyNotice(item.from, item.text)); });

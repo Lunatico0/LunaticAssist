@@ -1,7 +1,7 @@
 import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SessionTurnQueue, sessionTurnDecision, conversationWarm, fallbackContent, sessionFrom, warmMinutesLeft, coldTurnEstimate, COLD_TURN_USD, resumeMode, applyResumeMode } from "../lib/sessionturn.mjs";
+import { SessionTurnQueue, sessionTurnDecision, conversationWarm, fallbackContent, sessionFrom, warmMinutesLeft, coldTurnEstimate, COLD_TURN_USD, resumeMode, applyResumeMode, retryDelayMs, RETRY_DELAYS_MS } from "../lib/sessionturn.mjs";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -291,4 +291,12 @@ test("conversationWarm: una nota local (role notice) no calienta la conversació
   const now = new Date("2026-12-09T00:43:00Z");
   const messages = [{ role: "user", ts: "2026-12-08T20:00:00Z" }, { role: "notice", ts: "2026-12-09T00:42:00Z" }];
   assert.equal(conversationWarm({ now, liveHere: false, messages }), false);
+});
+
+test("retryDelayMs: espera creciente y corta después de los intentos", () => {
+  assert.equal(retryDelayMs(0), 60000);
+  assert.ok(RETRY_DELAYS_MS.every((v, i, a) => i === 0 || v > a[i - 1]), "crece");
+  assert.equal(retryDelayMs(RETRY_DELAYS_MS.length), null);
+  assert.equal(retryDelayMs(-1), null);
+  assert.equal(retryDelayMs(undefined), null);
 });

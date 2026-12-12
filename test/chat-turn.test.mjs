@@ -139,6 +139,27 @@ test("runSessionTurn: si el turno falla queda en el chat lo que dijo la sesión 
   assert.match(next.prompts[0], /peluqueria-0e: Build listo/, "entra en el próximo mensaje como hoy");
 });
 
+test("runSessionTurn: un reintento que vuelve a fallar no apila otro texto de respaldo, y uno que resume lo reemplaza", async () => {
+  const conv = await chat.newConversation();
+  await chat.appendAgentReply(conv.id, { from: "peluqueria-0e", text: "Build listo" });
+  fakeLive({ ok: false });
+  await chat.runSessionTurn({ convId: conv.id, settings });
+  await chat.runSessionTurn({ convId: conv.id, settings });
+  let saved = await getConversation(conv.id);
+  assert.equal(saved.messages.filter((m) => m.wake).length, 1, "un solo respaldo, no uno por intento");
+  assert.equal(agentMsgs(saved)[0].delivered, false, "sigue pendiente");
+  assert.match(agentMsgs(saved)[0].content, /Build listo/, "el texto crudo sigue en el chat");
+
+  fakeLive({ text: "Mi señor, el build quedó listo." });
+  const out = await chat.runSessionTurn({ convId: conv.id, settings });
+  assert.equal(out.status, "ok");
+  saved = await getConversation(conv.id);
+  const wakes = saved.messages.filter((m) => m.wake);
+  assert.equal(wakes.length, 1, "el resumen reemplaza el respaldo");
+  assert.equal(wakes[0].status, "ok");
+  assert.equal(agentMsgs(saved)[0].delivered, true);
+});
+
 test("runSessionTurn: un turno sin texto también deja lo que dijo la sesión", async () => {
   const conv = await chat.newConversation();
   await chat.appendAgentReply(conv.id, { from: "kioskoone-d8", text: "Listo" });
