@@ -35,6 +35,8 @@ const S = {
   status: null, plan: null, calendar: null, inbox: null, agents: null, settings: null,
   route: "hoy", cal: { view: window.innerWidth < 860 ? "day" : "workweek", date: null, keepScroll: false },
   personal: null, novedades: null, notes: null, queue: null, sessions: null,
+  // Pantalla Notas: vista, proyecto, búsqueda, orden y nota elegida; detOpen: el detalle abierto sobre la lista (pantalla angosta); pending/timer: texto que espera su autoguardado.
+  nt: { view: "open", project: null, q: "", order: "old", sel: null, detOpen: false, loading: false, pending: null, timer: null },
   hoy: { open: undefined, dayOpen: false, asked: new Set(), qFilter: "now", full: new Set(), noteFull: new Set(), planOpen: null, planItem: null, sesOpen: store.get("lunatic.hoy.sesOpen") === "1", issue: null }, // qFilter: Ahora o Después (fuera de horario); full: citas desplegadas; sesOpen: barra de sesiones abierta; issue: chip de problema abierto; asked: mensajes que ya abriste o copiaste y esperan el "¿Lo mandaste?"; open: tarjeta abierta de Te necesitan (undefined: la primera; null: ninguna)
   chat: { convs: [], conv: null, streaming: false, att: [], fullResume: null }, // att: imágenes elegidas para el próximo mensaje (todavía sin subir)
   ag: { project: "all", q: "", showAll: new Set() },
@@ -682,12 +684,12 @@ function sessionsHtml() {
     <button type="button" class="ses-h" aria-expanded="${open}" data-ses-toggle><span class="ses-title">Sesiones</span><span class="dots" aria-hidden="true">${dots}</span><span class="xs muted grow">${esc(sum ? sum.text : "Cargando…")}</span><span class="chev" aria-hidden="true">${icon("chevron-down", 16)}</span></button>
     ${open ? `<div class="ses-body">${rowsShown}${ghStatusHtml()}<div class="ses-foot"><a class="more" href="#/sesiones">Ver todas en Sesiones</a>${btn("Abrir", { variant: "ghost", size: "sm", icon: "plus", attrs: "data-sess-open" })}</div></div>` : ""}</section>`;
 }
-function openSessionDialog() {
+function openSessionDialog({ project = "", text = "" } = {}) {
   const d = openDialog({
     title: "Abrir una sesión", icon: "agents",
     description: "Abre un Claude Code aparte en el proyecto, con este primer pedido.",
-    body: `<div class="lg-field"><label class="lg-field-label" for="ses-project">Proyecto</label><input id="ses-project" class="lg-input" type="text" autocomplete="off" placeholder="Acme"></div>
-      <div class="lg-field"><label class="lg-field-label" for="ses-text">Qué tiene que hacer</label><textarea id="ses-text" class="lg-input lg-textarea" rows="3"></textarea></div>`,
+    body: `<div class="lg-field"><label class="lg-field-label" for="ses-project">Proyecto</label><input id="ses-project" class="lg-input" type="text" autocomplete="off" placeholder="Acme" value="${esc(project)}"></div>
+      <div class="lg-field"><label class="lg-field-label" for="ses-text">Qué tiene que hacer</label><textarea id="ses-text" class="lg-input lg-textarea" rows="3">${esc(text)}</textarea></div>`,
     actions: `${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Abrir", { variant: "primary", icon: "plus", attrs: "data-save" })}`,
   });
   $("[data-close]", d.el).addEventListener("click", d.close);
@@ -829,45 +831,208 @@ function noteDone(id) {
     } catch (err) { toast((err && err.message) || "No pude marcarla como hecha", "danger"); }
   })();
 }
-// ----- pantalla Notas: todas las notas de mejora, abiertas y hechas -----
-/** HTML de la pantalla Notas: abiertas (la más vieja primero) y hechas (la más reciente primero). */
-function notasHtml() {
-  const head = `<div class="phead"><h1 class="ptitle" id="notas-t" tabindex="-1">Notas de mejora</h1></div>`;
-  if (!NOTES || !S.notes) return `${head}<p class="sm muted notas-empty">No pude cargar las notas. Probá de nuevo en un rato.</p>`;
-  const { open, done } = NOTES.notesForPanel(S.notes);
-  const row = (n, isDone) => {
-    const id = esc(n.id);
-    const label = isDone ? `Hecha el ${T.shortDate(T.localDateKey(new Date(n.doneAt)))}` : NOTES.noteAgeLabel(n);
-    const first = isDone
-      ? btn("Reabrir", { variant: "ghost", size: "sm", icon: "refresh", attrs: `data-nota-reopen="${id}"` })
-      : btn("Hecha", { variant: "ghost", size: "sm", icon: "check", attrs: `data-nota-done="${id}"` });
-    return `<div class="note nota-row"${isDone ? " data-done" : ""}><span class="sm note-text">${esc(n.text)}</span><div class="note-meta">${n.project ? chip("brand", n.project) : ""}<span class="xs muted grow">${esc(label)}</span></div><div class="row note-acts">${first}${btn("Editar", { variant: "ghost", size: "sm", attrs: `data-nota-edit="${id}"` })}${btn("Borrar", { variant: "ghost", size: "sm", icon: "trash", attrs: `data-nota-del="${id}"` })}</div></div>`;
-  };
-  const sec = (hid, title, list, isDone, emptyText) => `<section class="col notas-sec" aria-labelledby="${hid}"><div class="row"><p class="eyebrow grow" id="${hid}">${title}</p><span class="count" aria-label="${list.length} ${list.length === 1 ? "nota" : "notas"}">${list.length}</span></div>${list.length ? list.map((n) => row(n, isDone)).join("") : `<p class="sm muted notas-empty">${emptyText}</p>`}</section>`;
-  return `${head}${sec("h-nota-ab", "Abiertas", open, false, "No hay notas abiertas.")}${sec("h-nota-ha", "Hechas", done, true, "Todavía no hay notas hechas.")}`;
+// ----- pantalla Notas (rediseño): filtros | lista agrupada | detalle -----
+// El modelo (grupos, filtros, contadores) sale de lib/notes.mjs; acá solo se pinta y se atiende lo que se toca.
+const notasModel = () => NOTES.notesScreenModel(S.notes, S.nt, new Date());
+function nbPlural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+/** Columna de filtros: vistas (con conteo), proyectos (con punto de color y conteo de abiertas) y la ayuda de nota:. */
+function notasFiltersHtml(m) {
+  const nt = S.nt;
+  const views = [["open", "Abiertas", m.counts.open, m.counts.open === 1 ? "abierta" : "abiertas"], ["done", "Hechas", m.counts.done, m.counts.done === 1 ? "hecha" : "hechas"], ["all", "Todas", m.counts.all, "en total"]];
+  const vh = views.map(([v, label, n, word]) => `<button type="button" class="nb-nav" data-nview="${v}"${nt.view === v ? ' aria-current="true"' : ""}><span class="nb-nav-t">${label}</span><span class="mono nb-n" aria-hidden="true">${n}</span><span class="sr-only">${nbPlural(n, "nota", "notas")} ${word}</span></button>`).join("");
+  const curKey = nt.project ? NOTES.foldText(nt.project) : null;
+  const ph = m.projects.map((p) => {
+    const none = p.name === NOTES.NO_PROJECT;
+    return `<button type="button" class="nb-nav" data-nproj="${none ? "" : esc(p.name)}"${curKey === p.key ? ' aria-current="true"' : ""}><span class="pdot" data-c="${p.color}" aria-hidden="true"></span><span class="nb-nav-t">${esc(p.name)}</span><span class="mono nb-n" aria-hidden="true">${p.open}</span><span class="sr-only">${nbPlural(p.open, "nota abierta", "notas abiertas")}</span></button>`;
+  }).join("");
+  const opt = (v, label, on) => `<option value="${esc(v)}"${on ? " selected" : ""}>${esc(label)}</option>`;
+  const selects = `<div class="nb-fsel"><label class="sr-only" for="nb-sel-view">Vista</label><select id="nb-sel-view" class="lg-input" data-nsel="view">${views.map(([v, label, n]) => opt(v, `${label} (${n})`, nt.view === v)).join("")}</select><label class="sr-only" for="nb-sel-proj">Proyecto</label><select id="nb-sel-proj" class="lg-input" data-nsel="project">${opt("", "Todos los proyectos", !curKey)}${m.projects.map((p) => opt(p.name, `${p.name} (${p.open})`, curKey === p.key)).join("")}</select></div>`;
+  return `<div class="nb-fhead"><h1 class="ptitle" id="notas-t" tabindex="-1">Notas</h1><p class="xs muted">Mejoras y cosas al margen</p></div>${selects}
+    <div class="nb-fbody nb-sc"><nav class="nb-fnav" aria-label="Vistas">${vh}</nav>${m.projects.length ? `<p class="eyebrow nb-feyebrow" id="nb-pro-h">Por proyecto</p><nav class="nb-fnav" aria-labelledby="nb-pro-h">${ph}</nav>` : ""}</div>
+    <p class="xs muted nb-foot">En el chat, escribí <code>nota:</code> y el texto. Se guarda acá sin gastar: Claude la tiene de contexto pero no contesta.</p>`;
+}
+function notasCardHtml(n) {
+  const done = Boolean(n.doneAt), on = S.nt.sel === n.id;
+  return `<button type="button" class="nb-card" data-nid="${esc(n.id)}"${on ? ' aria-current="true"' : ""}${done ? " data-done" : ""}><span class="nb-card-t">${esc(n.text)}</span><span class="nb-meta">${n.project ? chip("brand", n.project, { icon: "dot" }) : ""}<span class="xs muted">${esc(NOTES.noteAgeLabel(n))}</span><span class="xs muted">${esc(NOTES.noteSourceLabel(n))}</span></span></button>`;
+}
+/** Lista: grupos con contador, o el esqueleto mientras carga, o el estado vacío que toque. */
+function notasListHtml(m) {
+  if (S.nt.loading) return `<div class="nb-grid">${Array.from({ length: 4 }, () => `<div class="nb-card nb-skel" aria-hidden="true">${skeleton(3)}</div>`).join("")}</div>`;
+  if (!S.notes) return `<p class="sm muted nb-empty">No pude cargar las notas. Probá de nuevo en un rato.</p>`;
+  if (m.empty === "none") return `<p class="sm muted nb-empty">Todavía no hay notas. Escribí <code>nota:</code> en el chat o usá el campo de arriba.</p>`;
+  if (m.empty === "filter") return `<p class="sm muted nb-empty">No hay notas con ese filtro.</p>`;
+  return m.groups.map((g) => `<section class="nb-grp" aria-labelledby="nb-g-${g.id}"><div class="nb-grp-h"><h2 class="eyebrow grow" id="nb-g-${g.id}">${esc(g.name)}</h2><span class="count" aria-label="${nbPlural(g.items.length, "nota", "notas")}">${g.items.length}</span></div><div class="nb-grid">${g.items.map(notasCardHtml).join("")}</div></section>`).join("");
+}
+/** Detalle de la nota elegida: estado, proyecto, texto (se guarda solo), tres acciones, datos y cierre. */
+function notasDetailHtml(m) {
+  const n = m.sel;
+  if (!n) return `<div class="nb-det-empty">${icon("list", 22)}<p class="sm muted">Elegí una nota para verla entera, cambiarle el proyecto o hacer algo con ella.</p></div>`;
+  const done = Boolean(n.doneAt), id = esc(n.id);
+  const made = new Date(n.createdAt);
+  const projects = m.projects.filter((p) => p.name !== NOTES.NO_PROJECT);
+  const cur = n.project ? NOTES.foldText(n.project) : null;
+  const pb = (name, label, on) => `<button type="button" class="chip-btn" data-nproject-set="${esc(name)}" aria-pressed="${on}">${esc(label)}</button>`;
+  const chips = projects.map((p) => pb(p.name, p.name, cur === p.key)).join("") + pb("", NOTES.NO_PROJECT, !cur);
+  const plan = NOTES.notePlanTarget(nextWd());
+  const ses = NOTES.noteSessionFor(n, S.sessions);
+  const act = (key, ic, title, sub, tag, free) => `<button type="button" class="nb-act" data-nact="${key}"><span class="nb-ai" aria-hidden="true">${icon(ic, 18)}</span><span class="nb-act-t"><strong class="sm">${esc(title)}</strong><span class="xs muted">${esc(sub)}</span></span><span class="nb-tag" data-free="${free}">${tag}</span></button>`;
+  const len = n.text.length, count = len >= 900 ? `<span class="nb-count" data-over="${len >= NOTES.NOTE_TEXT_MAX}">${len} / ${NOTES.NOTE_TEXT_MAX}</span>` : "";
+  return `<div class="nb-det-h">${chip(done ? "success" : "brand", done ? "Hecha" : "Abierta")}<span class="xs muted grow">Creada ${esc(T.shortDate(T.localDateKey(made)))} · ${esc(T.localTime(made))}</span>${btn("Cerrar detalle", { variant: "ghost", size: "sm", icon: "x", iconOnly: true, attrs: "data-ndet-close" })}</div>
+    <div class="nb-det-b nb-sc">
+      <p class="eyebrow" id="nb-p-h">Proyecto</p><div class="nb-projs" role="group" aria-labelledby="nb-p-h">${chips}</div>
+      <label class="eyebrow" for="nb-text">Nota</label>
+      <textarea id="nb-text" class="lg-input lg-textarea nb-ta" rows="6" maxlength="${NOTES.NOTE_TEXT_MAX}" data-id="${id}">${esc(n.text)}</textarea>
+      <p class="xs muted nb-help"><span>Se guarda solo.</span><span id="nb-cwrap">${count}</span></p>
+      <p class="eyebrow">Qué hacer con ella</p>
+      <div class="nb-acts">
+        ${act("propose", "sparkle", "Proponerla en el chat", "Te la dejo escrita en el chat, lista para mandar", "Usa Claude", "false")}
+        ${act("plan", "calendar", plan.title, "Queda en tu plan, la nota sigue abierta", "Sin Claude", "true")}
+        ${act("session", "agents", "Mandarla a una sesión", ses ? `Se la mando a ${ses.name}` : "Abre una sesión en el proyecto", "Usa Claude", "false")}
+      </div>
+      <dl class="nb-kv"><dt>Creada</dt><dd>${esc(T.shortDate(T.localDateKey(made)))} ${esc(T.localTime(made))}</dd><dt>Desde</dt><dd>${esc(NOTES.noteSourceDetail(n))}</dd><dt>Para Claude</dt><dd>${esc(NOTES.noteContextLabel(n))}</dd></dl>
+    </div>
+    <div class="nb-det-f">${btn(done ? "Volver a abrir" : "Marcar hecha", { variant: "glass", icon: done ? "refresh" : "check", attrs: `data-ndone="${id}"` })}${btn("Borrar", { variant: "ghost", icon: "trash", attrs: `data-ndel="${id}"` })}</div>`;
+}
+/** Chip en vivo bajo el campo de captura: "Proyecto: Nombre" si el texto empieza con "Nombre: ". */
+function notasHintHtml(raw) {
+  const names = NOTES.notesScreenModel(S.notes, {}, new Date()).projects.map((p) => p.name).filter((x) => x !== NOTES.NO_PROJECT);
+  const cap = NOTES.parseNoteCapture(raw, names);
+  return cap ? chip("brand", `Proyecto: ${cap.project}`, { live: true, icon: "dot" }) : "";
 }
 function renderNotas(main) {
-  main.innerHTML = `<div class="lg-glass panel notas-body" id="notas-root" data-level="1" aria-labelledby="notas-t">${notasHtml()}</div>`;
+  document.body.dataset.fit = "1";
+  main.innerHTML = `<div class="nb" id="notas-root" data-det="closed">
+    <aside class="lg-glass colp nb-filters" id="nb-filters" data-level="1" aria-label="Filtros de notas"></aside>
+    <section class="lg-glass colp nb-list" data-level="1" aria-label="Lista de notas">
+      <div class="nb-cap"><label class="eyebrow" for="nb-new">Nueva nota</label>
+        <div class="nb-cap-row"><input id="nb-new" class="lg-input" type="text" autocomplete="off" maxlength="${NOTES.NOTE_TEXT_MAX}" placeholder="Escribí una mejora o algo al margen">${btn("Guardar", { variant: "primary", icon: "plus", attrs: "data-nsave" })}</div>
+        <div class="nb-cap-meta"><span class="nb-tag" data-free="true">Sin Claude</span><span class="xs muted">Si empieza con "Proyecto:", queda en ese proyecto.</span><span id="nb-hint" aria-live="polite"></span></div></div>
+      <div class="nb-tools"><label class="sr-only" for="nb-q">Buscar notas</label><div class="lg-input-wrap nb-q" data-has-adorn><span class="lg-input-adorn" aria-hidden="true">${icon("search", 16)}</span><input id="nb-q" class="lg-input" type="search" autocomplete="off" placeholder="Buscar en notas y proyectos ( / )" value="${esc(S.nt.q)}"></div>${segmented("nb-order", [{ value: "old", label: "Más viejas" }, { value: "new", label: "Más nuevas" }], S.nt.order, "Orden", "sm")}</div>
+      <div class="nb-listbody nb-sc" id="nb-listbody"></div>
+    </section>
+    <aside class="lg-glass colp nb-det" id="nb-det" data-level="1" aria-label="Detalle de la nota"></aside></div>`;
   main.onclick = notasClick;
+  main.onchange = (e) => { const s = e.target.closest("[data-nsel]"); if (s) { if (s.dataset.nsel === "view") S.nt.view = s.value; else S.nt.project = s.value || null; paintNotas(); } };
+  main.oninput = notasInput;
+  main.onfocusout = (e) => { if (e.target.id === "nb-text") notasAutosave(); };
+  main.onkeydown = null;
+  bindSegmented(main, "nb-order", (v) => { S.nt.order = v; paintNotas(); });
+  if (!S.notes) {
+    S.nt.loading = true;
+    loadNotes().then(() => { S.nt.loading = false; if (S.route === "notas") { paintNotas({ detail: true }); renderTopbar(); } });
+  }
+  loadSessions().then(() => { if (S.route === "notas") paintNotas(); });
+  paintNotas({ detail: true });
+  placeThumbs(main);
 }
-/** Repinta la pantalla Notas en su lugar (no la arma de cero: el scroll queda). */
-function paintNotas() {
+/** Repinta la pantalla Notas en su lugar, por partes: el campo de captura, la búsqueda y el texto que escribís no se tocan. */
+function paintNotas({ detail = false } = {}) {
   const root = $("#notas-root");
-  if (root) root.innerHTML = notasHtml();
+  if (!root) return;
+  const m = notasModel();
+  const hadSel = S.nt.sel;
+  if (S.nt.sel && !m.sel) S.nt.sel = null; // la borraron desde otra pantalla
+  const keep = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-nview],[data-nproj],[data-nid]") : null;
+  const keepSel = keep ? (keep.hasAttribute("data-nview") ? `[data-nview="${keep.dataset.nview}"]` : keep.hasAttribute("data-nproj") ? `[data-nproj="${CSS.escape(keep.dataset.nproj)}"]` : `[data-nid="${keep.dataset.nid}"]`) : null;
+  const sc = $("#nb-listbody");
+  const top = sc ? sc.scrollTop : 0;
+  $("#nb-filters").innerHTML = notasFiltersHtml(m);
+  $("#nb-listbody").innerHTML = notasListHtml(m);
+  $("#nb-listbody").scrollTop = top;
+  const ta = $("#nb-text");
+  if (detail || !(ta && document.activeElement === ta) || (hadSel && !S.nt.sel)) $("#nb-det").innerHTML = notasDetailHtml({ ...m, sel: S.nt.sel ? m.sel : null });
+  root.dataset.det = S.nt.sel && S.nt.detOpen ? "open" : "closed";
+  if (keepSel) { const el = $(keepSel); if (el) el.focus(); }
 }
-const notasAfter = async () => { await loadNotes(); paintNotas(); renderTopbar(); };
+const notasAfter = async () => { await loadNotes(); paintNotas({ detail: true }); renderTopbar(); };
+function notasSelect(id) {
+  if (S.nt.sel === id) { S.nt.detOpen = true; return paintNotas({ detail: true }); }
+  notasAutosave();
+  S.nt.sel = id; S.nt.detOpen = true;
+  paintNotas({ detail: true });
+}
 function notasClick(e) {
-  const d = e.target.closest("[data-nota-done]");
-  if (d) return notaDone(d.dataset.notaDone, true);
-  const r = e.target.closest("[data-nota-reopen]");
-  if (r) return notaDone(r.dataset.notaReopen, false);
-  const ed = e.target.closest("[data-nota-edit]");
-  if (ed) return notaEdit(ed.dataset.notaEdit);
-  const del = e.target.closest("[data-nota-del]");
-  if (del) return notaDelete(del.dataset.notaDel);
+  const t = e.target;
+  const v = t.closest("[data-nview]");
+  if (v) { S.nt.view = v.dataset.nview; return paintNotas(); }
+  const p = t.closest("[data-nproj]");
+  if (p) {
+    const name = p.dataset.nproj || NOTES.NO_PROJECT;
+    S.nt.project = S.nt.project && NOTES.foldText(S.nt.project) === NOTES.foldText(name) ? null : name;
+    return paintNotas();
+  }
+  const c = t.closest("[data-nid]");
+  if (c) return notasSelect(c.dataset.nid);
+  if (t.closest("[data-nsave]")) return notasSave();
+  if (t.closest("[data-ndet-close]")) { S.nt.detOpen = false; return paintNotas(); }
+  const ps = t.closest("[data-nproject-set]");
+  if (ps) return notasSetProject(S.nt.sel, ps.dataset.nprojectSet);
+  const a = t.closest("[data-nact]");
+  if (a) return { propose: notasPropose, plan: notasPlan, session: notasSession }[a.dataset.nact](S.nt.sel);
+  const d = t.closest("[data-ndone]");
+  if (d) { const n = notasNote(d.dataset.ndone); return n && notasDoneToggle(n.id, !n.doneAt); }
+  const del = t.closest("[data-ndel]");
+  if (del) return notasDelete(del.dataset.ndel);
 }
-/** Hecha o Reabrir desde la pantalla Notas: mismo camino que la paleta, con Deshacer. */
-function notaDone(id, done) {
+const notasNote = (id) => ((S.notes && S.notes.notes) || []).find((x) => x.id === id) || null;
+function notasInput(e) {
+  const t = e.target;
+  if (t.id === "nb-new") { $("#nb-hint").innerHTML = notasHintHtml(t.value); return; }
+  if (t.id === "nb-q") { S.nt.q = t.value; $("#nb-listbody").innerHTML = notasListHtml(notasModel()); return; }
+  if (t.id === "nb-text") {
+    const len = t.value.length;
+    $("#nb-cwrap").innerHTML = len >= 900 ? `<span class="nb-count" data-over="${len >= NOTES.NOTE_TEXT_MAX}">${len} / ${NOTES.NOTE_TEXT_MAX}</span>` : "";
+    S.nt.pending = { id: t.dataset.id, text: t.value };
+    clearTimeout(S.nt.timer);
+    S.nt.timer = setTimeout(notasAutosave, 600);
+  }
+}
+/** Guarda el texto que se está editando (600 ms después de dejar de escribir y al salir del campo). */
+async function notasAutosave() {
+  clearTimeout(S.nt.timer); S.nt.timer = null;
+  const p = S.nt.pending;
+  if (!p) return;
+  S.nt.pending = null;
+  const n = notasNote(p.id), text = p.text.trim();
+  if (!n || n.text === text) return;
+  if (!text) { toast("La nota necesita texto.", "danger"); return; }
+  try {
+    await api("POST", "/api/actions", { action: { type: "note.update", id: p.id, text } });
+    await loadNotes();
+    if (S.route === "notas") paintNotas();
+  } catch (err) { toast((err && err.message) || "No pude guardar la nota", "danger"); }
+}
+/** Guardar desde el campo de captura. "Proyecto: texto" la deja en ese proyecto (el existente, sin mayúsculas ni acentos). */
+async function notasSave() {
+  const inp = $("#nb-new");
+  if (!inp) return;
+  const raw = inp.value.trim();
+  if (!raw) { inp.focus(); return; }
+  const names = notasModel().projects.map((p) => p.name).filter((x) => x !== NOTES.NO_PROJECT);
+  const cap = NOTES.parseNoteCapture(raw, names);
+  const action = { type: "note.add", text: cap ? cap.text : raw, source: "notas" };
+  if (cap) action.project = cap.project;
+  try {
+    const res = await api("POST", "/api/actions", { action });
+    await loadNotes();
+    const note = res.note;
+    inp.value = ""; $("#nb-hint").innerHTML = "";
+    if (note) {
+      // Que no quede escondida por un filtro: se sueltan los que la taparían.
+      if (S.nt.view === "done") S.nt.view = "open";
+      if (S.nt.project && NOTES.foldText(S.nt.project) !== NOTES.foldText(note.project || NOTES.NO_PROJECT)) S.nt.project = null;
+      S.nt.q = ""; const q = $("#nb-q"); if (q) q.value = "";
+      S.nt.sel = note.id; S.nt.detOpen = true;
+    }
+    paintNotas({ detail: true }); renderTopbar();
+    const card = note && $(`[data-nid="${note.id}"]`); if (card) card.scrollIntoView({ block: "nearest" });
+    toast(`Nota guardada${note && note.project ? ` en ${note.project}` : ""}`, "success", palUndo(res.undoId, notasAfter));
+  } catch (err) { toast((err && err.message) || "No pude guardar la nota", "danger"); inp.focus(); }
+}
+/** Marcar hecha o Volver a abrir, con Deshacer. */
+function notasDoneToggle(id, done) {
   return (async () => {
     try {
       const res = await api("POST", "/api/actions", { action: { type: "note.done", id, done } });
@@ -876,47 +1041,99 @@ function notaDone(id, done) {
     } catch (err) { toast((err && err.message) || "No pude cambiar la nota", "danger"); }
   })();
 }
-/** Editar el texto de una nota en un diálogo; guardar manda note.update con Deshacer. */
-function notaEdit(id) {
-  const n = S.notes && S.notes.notes.find((x) => x.id === id);
-  if (!n) return;
-  const d = openDialog({
-    title: "Editar nota", icon: "list",
-    body: `<div class="lg-field"><label class="lg-field-label" for="nota-text">Texto de la nota</label><textarea id="nota-text" class="lg-input lg-textarea" rows="4" maxlength="${NOTES ? NOTES.NOTE_TEXT_MAX : 1000}">${esc(n.text)}</textarea><p class="xs nota-err" id="nota-err" role="alert"></p></div>`,
-    actions: `${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Guardar", { variant: "glass", solid: true, icon: "check", attrs: "data-yes" })}`,
-  });
-  const ta = $("#nota-text", d.el);
-  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
-  $("[data-close]", d.el).addEventListener("click", d.close);
-  $("[data-yes]", d.el).addEventListener("click", async () => {
-    const text = ta.value.trim();
-    if (!text) { $("#nota-err", d.el).textContent = "La nota necesita texto."; ta.focus(); return; }
+/** Borrar sin confirmar: el aviso trae Deshacer, que la restaura idéntica. */
+function notasDelete(id) {
+  return (async () => {
     try {
-      const res = await api("POST", "/api/actions", { action: { type: "note.update", id, text } });
-      d.close();
+      const res = await api("DELETE", `/api/notes/${encodeURIComponent(id)}`);
+      if (S.nt.sel === id) { S.nt.sel = null; S.nt.pending = null; }
       await notasAfter();
-      toast("Nota editada", "success", palUndo(res.undoId, notasAfter));
-    } catch (err) { $("#nota-err", d.el).textContent = (err && err.message) || "No pude guardar la nota."; }
-  });
+      toast("Nota borrada", "success", palUndo(res.undoId, async () => { await notasAfter(); S.nt.sel = id; paintNotas({ detail: true }); }));
+    } catch (err) { toast((err && err.message) || "No pude borrar la nota", "danger"); }
+  })();
 }
-/** Borrar una nota: confirma y borra para siempre (el server no la puede restaurar). */
-function notaDelete(id) {
-  const n = S.notes && S.notes.notes.find((x) => x.id === id);
-  if (!n) return;
-  const d = openDialog({
-    title: "¿Borrar esta nota?", icon: "trash",
-    description: `"${esc(n.text)}" se borra y no se puede deshacer.`,
-    actions: `${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Borrar", { variant: "danger", solid: true, icon: "trash", attrs: "data-yes" })}`,
-  });
-  $("[data-close]", d.el).addEventListener("click", d.close);
-  $("[data-yes]", d.el).addEventListener("click", async () => {
+/** Cambia el proyecto de la nota ("" = sin proyecto). */
+function notasSetProject(id, project) {
+  return (async () => {
     try {
-      await api("DELETE", `/api/notes/${encodeURIComponent(id)}`);
-      d.close();
+      const res = await api("POST", "/api/actions", { action: { type: "note.update", id, project } });
       await notasAfter();
-      toast("Nota borrada");
-    } catch (err) { d.close(); toast((err && err.message) || "No pude borrar la nota", "danger"); }
-  });
+      toast(`Proyecto: ${project || NOTES.NO_PROJECT}`, "success", palUndo(res.undoId, notasAfter));
+    } catch (err) { toast((err && err.message) || "No pude cambiar el proyecto", "danger"); }
+  })();
+}
+/** Sin Claude: suma la nota al plan del próximo día hábil (la nota sigue abierta). */
+function notasPlan(id) {
+  return (async () => {
+    const n = notasNote(id), t = NOTES.notePlanTarget(nextWd());
+    if (!n) return;
+    if (!t.date) return toast("No encuentro el próximo día hábil.", "info");
+    const text = (n.project ? `${n.project}: ${n.text}` : n.text).replace(/\s+/g, " ").trim().slice(0, 300);
+    try {
+      const res = await api("POST", "/api/actions", { action: { type: "plan.add", date: t.date, text } });
+      S.plan = await api("GET", "/api/plan").catch(() => S.plan);
+      toast(t.toast, "success", palUndo(res.undoId, async () => { S.plan = await api("GET", "/api/plan").catch(() => S.plan); }));
+    } catch (err) { toast((err && err.message) || "No pude sumarla al plan", "danger"); }
+  })();
+}
+/** Usa Claude: la deja escrita en el chat de Hoy ("Proponé esta mejora (nota id): ..."); mandarla es tu decisión. */
+function notasPropose(id) {
+  const n = notasNote(id);
+  if (!n) return;
+  location.hash = "#/hoy";
+  const t0 = Date.now();
+  const tryFill = () => {
+    const ta = $("#ta");
+    if (!ta && Date.now() - t0 < 2000) return setTimeout(tryFill, 80);
+    if (!ta || ta.disabled) return toast("El chat no está disponible ahora.", "info");
+    const line = NOTES.noteProposeText(n), cur = ta.value.replace(/\s+$/, "");
+    ta.value = cur ? `${cur}\n${line}` : line;
+    ta.dispatchEvent(new Event("input"));
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  };
+  setTimeout(tryFill, 0);
+}
+/** Usa Claude: se la pide a la sesión abierta del proyecto; si no hay, abre el selector de sesión con el pedido. */
+function notasSession(id) {
+  const n = notasNote(id);
+  if (!n) return;
+  const s = NOTES.noteSessionFor(n, S.sessions);
+  if (!s) return openSessionDialog({ project: n.project || "", text: n.text });
+  location.hash = "#/sesiones";
+  S.ses.sel = s.name;
+  return sesSend(s.name, `/api/sessions/${encodeURIComponent(s.name)}/ask`, { text: n.text }, n.text);
+}
+/** Atajos de la pantalla Notas (fuera de los campos de texto): / busca, N captura, ↑↓ mueven, H hace, Supr borra. */
+function notasKeydown(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || $("#modal-root .lg-scrim")) return false;
+  const tg = e.target, typing = tg && (tg.tagName === "INPUT" || tg.tagName === "TEXTAREA" || tg.tagName === "SELECT" || tg.isContentEditable);
+  if (typing) {
+    if (tg.id === "nb-new") {
+      if (e.key === "Enter") { e.preventDefault(); notasSave(); return true; }
+      if (e.key === "Escape") { e.preventDefault(); tg.value = ""; $("#nb-hint").innerHTML = ""; return true; }
+    }
+    if (tg.id === "nb-q" && e.key === "Escape") { e.preventDefault(); tg.value = ""; S.nt.q = ""; paintNotas(); return true; }
+    return false;
+  }
+  const k = e.key;
+  if (k === "/") { e.preventDefault(); const q = $("#nb-q"); if (q) q.focus(); return true; }
+  if (k === "n" || k === "N") { e.preventDefault(); const i = $("#nb-new"); if (i) i.focus(); return true; }
+  if (k === "ArrowDown" || k === "ArrowUp") {
+    const ids = $$("#nb-listbody [data-nid]").map((x) => x.dataset.nid);
+    if (!ids.length) return false;
+    e.preventDefault();
+    const i = ids.indexOf(S.nt.sel), next = ids[i < 0 ? 0 : Math.max(0, Math.min(ids.length - 1, i + (k === "ArrowDown" ? 1 : -1)))];
+    S.nt.sel = next; S.nt.detOpen = true;
+    notasAutosave();
+    paintNotas({ detail: true });
+    const el = $(`[data-nid="${next}"]`); if (el) { el.focus(); el.scrollIntoView({ block: "nearest" }); }
+    return true;
+  }
+  const n = S.nt.sel && notasNote(S.nt.sel);
+  if ((k === "h" || k === "H") && n) { e.preventDefault(); notasDoneToggle(n.id, !n.doneAt); return true; }
+  if (k === "Delete" && n) { e.preventDefault(); notasDelete(n.id); return true; }
+  return false;
 }
 /** Abre o cierra el panel de Mi día (pantalla angosta). */
 function toggleDay(open) {
@@ -4268,6 +4485,7 @@ document.addEventListener("keydown", (e) => {
     if (!S.off) openPalette();
     return;
   }
+  if (S.route === "notas" && notasKeydown(e)) return;
   if (e.key !== "Escape" || $("#modal-root .lg-scrim")) return;
   if (popOpen) { e.preventDefault(); closePop(true); return; }
   if (S.route === "calendario" && S.cal.sel) { e.preventDefault(); closeEvPop(true); return; }

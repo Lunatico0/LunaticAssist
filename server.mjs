@@ -114,7 +114,7 @@ const STATIC = {
 
 // 5.2 paleta (Ctrl+K): lo que puede aplicar por POST /api/actions, y sus Deshacer (los guarda el
 // server, por id; se pierden al reiniciar). Lo demás de la paleta usa las rutas de siempre.
-const PALETTE_ACTIONS = new Set(["note.add", "note.update", "note.done", "inbox.setStatus"]);
+const PALETTE_ACTIONS = new Set(["note.add", "note.update", "note.done", "plan.add", "inbox.setStatus"]);
 const PALETTE_UNDO_MAX = 50;
 const paletteUndos = new Map();
 
@@ -724,7 +724,7 @@ const CAPTURE_COMMANDS = new Set(["memoria", "nota", "plan"]);
 function captureAction(route, now) {
   const { text, project } = route.args || {};
   if (route.command === "memoria") return { type: "memory.add", project, text };
-  if (route.command === "nota") return { type: "note.add", text };
+  if (route.command === "nota") return { type: "note.add", text, source: "chat" };
   return { type: "plan.add", date: localDateKey(now), time: null, text };
 }
 
@@ -1859,9 +1859,15 @@ const server = http.createServer(async (req, res) => {
     if (ndm && m === "DELETE") {
       const r = await applyAction({ type: "note.remove", id: decodeParam(ndm[1]) }, { by: "user", internal: true });
       if (!r.ok) return json(res, /No existe la nota/.test(r.error) ? 404 : 400, { error: r.error });
+      let undoId = null;
+      if (r.undo) {
+        undoId = randomUUID().slice(0, 8);
+        paletteUndos.set(undoId, r.undo);
+        if (paletteUndos.size > PALETTE_UNDO_MAX) paletteUndos.delete(paletteUndos.keys().next().value);
+      }
       broadcast({ type: "data-changed" });
       broadcast({ type: "notes" });
-      return json(res, 200, { ok: true, summary: r.summary });
+      return json(res, 200, { ok: true, summary: r.summary, undoId });
     }
 
     // ----- acciones de la paleta (5.2): sin claude, con Deshacer -----
@@ -1878,7 +1884,7 @@ const server = http.createServer(async (req, res) => {
       }
       broadcast({ type: "data-changed" });
       if (touchesNotes([r])) broadcast({ type: "notes" });
-      return json(res, 200, { ok: true, type: r.type, summary: r.summary, undoId });
+      return json(res, 200, { ok: true, type: r.type, summary: r.summary, undoId, ...(r.note ? { note: r.note } : {}) });
     }
     const pau = /^\/api\/actions\/([a-z0-9-]+)\/undo$/i.exec(pathname);
     if (pau && m === "POST") {
@@ -2351,7 +2357,9 @@ const server = http.createServer(async (req, res) => {
       // Acción local: recién con el ítem resuelto guardado (si no se pudo guardar, no se aplica y un
       // segundo click no la repite). Si la acción falla, el ítem vuelve a abrirse.
       if (effect && effect.kind === "local") {
-        applied = await applyAction(effect.action, { by: "user", startSync: (k, why) => startSync(k, why).catch(() => {}) });
+        // Una nota que sale de un botón del widget queda con source "widget".
+        const act = body.from === "widget" && effect.action.type === "note.add" ? { ...effect.action, source: "widget" } : effect.action;
+        applied = await applyAction(act, { by: "user", startSync: (k, why) => startSync(k, why).catch(() => {}) });
         if (!applied.ok) {
           await reopenResolved(id);
           return json(res, 400, { error: applied.error });

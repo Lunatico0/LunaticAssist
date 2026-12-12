@@ -12,7 +12,7 @@ const now = new Date("2026-11-23T15:00:00Z");
 test("makeNote arma una nota abierta, con proyecto opcional", () => {
   const n = makeNote({ text: "  En Kiosko, mostrar los taxes   más detallados ", project: " Kiosko " }, { id: "n-1", now });
   assert.deepEqual(n, {
-    id: "n-1", text: "En Kiosko, mostrar los taxes más detallados", project: "Kiosko",
+    id: "n-1", text: "En Kiosko, mostrar los taxes más detallados", project: "Kiosko", source: "chat",
     createdAt: now.toISOString(), updatedAt: now.toISOString(), doneAt: null,
   });
   assert.equal(makeNote({ text: "Algo" }, { id: "n-2", now }).project, null);

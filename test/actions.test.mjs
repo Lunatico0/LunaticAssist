@@ -266,7 +266,7 @@ test("validateAction revisa note.add, note.update y note.done; note.remove es so
 test("applyNotes add, update y done con deshacer exacto", () => {
   const empty = { version: 1, notes: [] };
   const a = applyNotes(empty, { type: "note.add", text: "Taxes por producto", project: "Kiosko" }, { newId: "n-1", now });
-  assert.deepEqual(a.doc.notes, [{ id: "n-1", text: "Taxes por producto", project: "Kiosko", createdAt: now.toISOString(), updatedAt: now.toISOString(), doneAt: null }]);
+  assert.deepEqual(a.doc.notes, [{ id: "n-1", text: "Taxes por producto", project: "Kiosko", source: "chat", createdAt: now.toISOString(), updatedAt: now.toISOString(), doneAt: null }]);
   assert.match(a.summary, /Taxes por producto/);
   assert.deepEqual(a.undo, { type: "note.remove", id: "n-1" });
   assert.deepEqual(applyNotes(a.doc, a.undo, { now }).doc.notes, []);

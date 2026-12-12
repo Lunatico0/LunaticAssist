@@ -582,7 +582,7 @@ public class AsistenteWidget {
           if (ok && msg != null && DateTime.TryParse(S(r, "until"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out until)) msg = msg.Replace("{hora}", until.ToLocalTime().ToString("HH:mm"));
           else if (ok) msg = "Listo, te aviso más tarde";
         } else if (act == "resolve" && id != null) {
-          r = PostJson("/api/queue/" + Uri.EscapeDataString(id) + "/resolve", new Dictionary<string, object> { { "option", option } }, out ok);
+          r = PostJson("/api/queue/" + Uri.EscapeDataString(id) + "/resolve", new Dictionary<string, object> { { "option", option }, { "from", "widget" } }, out ok);
           var eff = r != null && r.ContainsKey("effect") ? r["effect"] as Dictionary<string, object> : null;
           if (ok && S(eff, "summary") != null) msg = S(eff, "summary");
         } else if (act == "process" && id != null) {
