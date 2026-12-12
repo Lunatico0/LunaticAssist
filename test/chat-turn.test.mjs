@@ -838,3 +838,37 @@ test("bug 2: runSessionTurn no devuelve ok (no gasta despertar) si la conversaci
   const out = await chat.runSessionTurn({ convId: conv.id, settings });
   assert.notEqual(out.status, "ok");
 });
+
+// ---------- archivos de cualquier tipo ----------
+
+test("sendChat: con adjuntos que no son imagen ni PDF y sin texto, el título es Archivo o Archivos", async () => {
+  const f = (n, ext) => ({ name: `${n}-aaaaaaaa-datos.${ext}`, path: path.join("C:\ws", `${n}-aaaaaaaa-datos.${ext}`), mime: null, size: 10 });
+  const img = { name: "9-bbbbbbbb.png", path: path.join("C:\ws", "9-bbbbbbbb.png"), mime: "image/png", size: 10 };
+  const run = async (attachments) => {
+    const conv = await chat.newConversation();
+    fakeLive();
+    await chat.sendChat({ convId: conv.id, text: "", attachments, settings, send: noop });
+    return (await getConversation(conv.id)).title;
+  };
+  assert.equal(await run([f(1, "xlsx")]), "Archivo");
+  assert.equal(await run([f(1, "xlsx"), f(2, "zip")]), "Archivos");
+  assert.equal(await run([img, f(1, "m4a")]), "Archivos");
+});
+
+test("lightResumePrompt: un archivo que no es imagen cuenta como adjunto, no como imagen", async () => {
+  const conv = await startedConv(2);
+  await updateConversation(conv.id, (c) => {
+    c.messages.push({ id: "z1", role: "user", content: "mirá la planilla", ts: hoursAgo(1.9), attachments: [{ name: "1-aaaaaaaa-plan.xlsx" }] });
+  });
+  assert.match(chat.lightResumePrompt(await getConversation(conv.id)), /mirá la planilla\n\[1 adjunto\]/);
+});
+
+test("el rol explica los archivos de cualquier tipo y cómo entregar archivos de salida", () => {
+  assert.match(chat.IMAGES_HELP, /\[Archivo de texto adjunto: <ruta>\]/);
+  assert.match(chat.IMAGES_HELP, /\[Archivo adjunto \(\.ext\): <ruta>/);
+  assert.match(chat.IMAGES_HELP, /salida/);
+  assert.match(chat.IMAGES_HELP, /ruta absoluta/);
+  assert.match(chat.IMAGES_HELP, /Nunca inventes el contenido de un archivo que no abriste\./);
+  assert.doesNotMatch(chat.IMAGES_HELP, /[\u2013\u2014]/);
+  assert.ok(chat.ROLE.includes(chat.IMAGES_HELP));
+});

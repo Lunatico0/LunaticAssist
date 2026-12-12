@@ -29,9 +29,8 @@ test("validateImage: acepta png, jpg, gif y webp por magic bytes", () => {
   assert.equal(att.validateImage(WEBP).mime, "image/webp");
 });
 
-test("validateImage: rechaza lo que no es imagen aunque diga serlo (no mira el Content-Type)", () => {
+test("validateImage: lo que no es imagen ni PDF entra como archivo común (sin ext ni mime); solo se rechaza lo vacío", () => {
   for (const b of [
-    Buffer.alloc(0),
     Buffer.from("hola, soy texto"),
     Buffer.from("%PDF sin guion"),
     Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
@@ -39,20 +38,20 @@ test("validateImage: rechaza lo que no es imagen aunque diga serlo (no mira el C
     Buffer.concat([Buffer.from("RIFF"), bytes(0x24, 0, 0, 0), Buffer.from("WAVE"), Buffer.alloc(8)]),
     bytes(0x89, 0x50, 0x4e),
   ]) {
-    const r = att.validateImage(b);
-    assert.equal(r.ok, false, b.toString("latin1").slice(0, 12));
-    assert.ok(r.error);
+    assert.deepEqual(att.validateImage(b), { ok: true, ext: null, mime: null, size: b.length }, b.toString("latin1").slice(0, 12));
   }
+  const vacio = att.validateImage(Buffer.alloc(0));
+  assert.equal(vacio.ok, false);
+  assert.ok(vacio.error);
 });
 
-test("validateImage: máximo 10 MB por imagen", () => {
-  assert.equal(att.MAX_ATTACH_BYTES, 10 * 1024 * 1024);
+test("validateImage: máximo 25 MB por archivo", () => {
+  assert.equal(att.MAX_ATTACH_BYTES, 25 * 1024 * 1024);
   const big = Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES - PNG.length + 1)]);
   const r = att.validateImage(big);
   assert.equal(r.ok, false);
-  assert.match(r.error, /10 MB/);
-  const justo = Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES - PNG.length)]);
-  assert.equal(att.validateImage(justo).ok, true);
+  assert.match(r.error, /25 MB/);
+  assert.equal(att.validateImage(Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES - PNG.length)])).ok, true);
 });
 
 test("validateAttachment: acepta PDF por magic bytes y deja los nombres viejos como alias", () => {
@@ -63,16 +62,14 @@ test("validateAttachment: acepta PDF por magic bytes y deja los nombres viejos c
   assert.equal(att.detectImageType, att.detectAttachmentType);
 });
 
-test("validateAttachment: mensajes de error por vacío, tipo y tamaño (PDF y no PDF)", () => {
+test("validateAttachment: mensajes de error por vacío y tamaño; cualquier tipo entra", () => {
   assert.deepEqual(att.validateAttachment(Buffer.alloc(0)), { ok: false, status: 400, error: "El adjunto está vacío." });
-  const tipo = att.validateAttachment(Buffer.from("hola, soy texto"));
-  assert.equal(tipo.status, 415);
-  assert.equal(tipo.error, "Solo se aceptan imágenes png, jpg, gif o webp, o PDF.");
+  assert.equal(att.validateAttachment(Buffer.from("hola, soy texto")).ok, true);
   const big = Buffer.concat([PDF, Buffer.alloc(att.MAX_ATTACH_BYTES - PDF.length + 1)]);
   const r = att.validateAttachment(big);
   assert.equal(r.ok, false);
   assert.equal(r.status, 413);
-  assert.equal(r.error, "El archivo pasa los 10 MB.");
+  assert.equal(r.error, "El archivo pasa los 25 MB.");
   assert.equal(att.validateAttachment(Buffer.concat([PDF, Buffer.alloc(att.MAX_ATTACH_BYTES - PDF.length)])).ok, true);
   assert.equal(att.validateAttachment(Buffer.concat([PNG, Buffer.alloc(att.MAX_ATTACH_BYTES)])).status, 413);
 });
@@ -87,12 +84,13 @@ test("PDF: resolveAttachment acepta .pdf, contentTypeFor lo sirve y saveAttachme
   assert.ok(existsSync(a.path));
   const r = await att.collectAttachments(ROOT, "pdfpdfpd", [a.name]);
   assert.deepEqual(r.items, [{ name: a.name, path: a.path, mime: "application/pdf", size: PDF.length }]);
-  await assert.rejects(att.saveAttachment({ root: ROOT, convId: "pdfpdfpd", buf: Buffer.from("no soy pdf") }), (e) => e.status === 415);
+  const txt = await att.saveAttachment({ root: ROOT, convId: "pdfpdfpd", buf: Buffer.from("no soy pdf"), originalName: "notas.txt" });
+  assert.match(txt.name, /^\d{13}-[0-9a-f]{8}-notas\.txt$/);
 });
 
 test("collectAttachments: mensajes de máximo y de adjunto que no existe", async () => {
-  const six = await att.collectAttachments(ROOT, "dddddddd", Array(6).fill("1763550000000-ffffffff.png"));
-  assert.equal(six.error, "Máximo 5 adjuntos por mensaje.");
+  const six = await att.collectAttachments(ROOT, "dddddddd", Array(11).fill("1763550000000-ffffffff.png"));
+  assert.equal(six.error, "Máximo 10 adjuntos por mensaje.");
   const no = await att.collectAttachments(ROOT, "dddddddd", ["1763550000000-ffffffff.png"]);
   assert.equal(no.error, "No encontré uno de los adjuntos. Volvé a adjuntarlo.");
 });
@@ -141,21 +139,21 @@ test("saveAttachment: guarda en adjuntos/<id>/<nombre único>.<ext>, atómico (s
   assert.equal(a.size, PNG.length);
   assert.ok(existsSync(a.path));
   assert.deepEqual(readdirSync(path.join(ROOT, "cccccccc")).filter((f) => f.endsWith(".tmp")), []);
-  await assert.rejects(att.saveAttachment({ root: ROOT, convId: "cccccccc", buf: Buffer.from("no") }), (e) => e.status === 415);
+  await assert.rejects(att.saveAttachment({ root: ROOT, convId: "cccccccc", buf: Buffer.alloc(0) }), (e) => e.status === 400);
   await assert.rejects(att.saveAttachment({ root: ROOT, convId: "../x", buf: PNG }), (e) => e.status === 400);
 });
 
-test("collectAttachments: máximo 5 por mensaje, solo archivos que existen en esa conversación", async () => {
-  assert.equal(att.MAX_ATTACH_PER_MSG, 5);
+test("collectAttachments: máximo 10 por mensaje, solo archivos que existen en esa conversación", async () => {
+  assert.equal(att.MAX_ATTACH_PER_MSG, 10);
   const saved = [];
-  for (let i = 0; i < 6; i++) saved.push(await att.saveAttachment({ root: ROOT, convId: "dddddddd", buf: i % 2 ? JPG : PNG }));
-  const r = await att.collectAttachments(ROOT, "dddddddd", saved.slice(0, 5).map((s) => s.name));
+  for (let i = 0; i < 11; i++) saved.push(await att.saveAttachment({ root: ROOT, convId: "dddddddd", buf: i % 2 ? JPG : PNG }));
+  const r = await att.collectAttachments(ROOT, "dddddddd", saved.slice(0, 10).map((s) => s.name));
   assert.equal(r.ok, true);
-  assert.equal(r.items.length, 5);
+  assert.equal(r.items.length, 10);
   assert.deepEqual(r.items[1], { name: saved[1].name, path: saved[1].path, mime: "image/jpeg", size: JPG.length });
   const six = await att.collectAttachments(ROOT, "dddddddd", saved.map((s) => s.name));
   assert.equal(six.ok, false);
-  assert.match(six.error, /5/);
+  assert.match(six.error, /10/);
   assert.equal((await att.collectAttachments(ROOT, "dddddddd", ["../x.png"])).ok, false);
   assert.equal((await att.collectAttachments(ROOT, "eeeeeeee", [saved[0].name])).ok, false, "de otra conversación no");
   assert.equal((await att.collectAttachments(ROOT, "dddddddd", ["1763550000000-ffffffff.png"])).ok, false, "no existe");
@@ -256,7 +254,22 @@ test("endpoints: subir, servir, rechazar tipo falso, origen ajeno y traversal; /
     assert.equal(g.headers.get("content-type"), "image/png");
     assert.deepEqual(Buffer.from(await g.arrayBuffer()), PNG);
 
-    assert.equal((await up(Buffer.from("no soy png"))).status, 415, "Content-Type de imagen pero bytes de texto");
+    const txtUp = await up(Buffer.from("<svg onload=alert(1)>"), { "X-File-Name": encodeURIComponent("informe final.svg") });
+    assert.equal(txtUp.status, 200, "cualquier tipo entra");
+    const tj = await txtUp.json();
+    assert.match(tj.name, /^\d{13}-[0-9a-f]{8}-informe final\.svg$/);
+    assert.equal(tj.originalName, "informe final.svg");
+    assert.equal(tj.cap, "ve");
+    assert.equal(tj.label, "Lo lee");
+    const tg = await fetch(`${base}/api/chat/${conv.id}/attachments/${encodeURIComponent(tj.name)}`);
+    assert.equal(tg.status, 200);
+    assert.match(tg.headers.get("content-disposition"), /^attachment/);
+    assert.equal(tg.headers.get("x-content-type-options"), "nosniff");
+    assert.match(tg.headers.get("content-type"), /^application\/octet-stream/);
+    assert.equal(g.headers.get("content-disposition"), null, "la imagen va inline");
+    const upPdf = await (await up(PDF, { "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent("falsa.png") })).json();
+    assert.match(upPdf.name, /\.pdf$/, "los bytes mandan: un png con bytes de PDF es PDF");
+    assert.equal(upPdf.cap, "ve");
     assert.equal((await up(PNG, { Origin: "http://evil.example" })).status, 403);
     assert.equal((await up(PNG, {}, "no-existe-123")).status, 404);
     for (const bad of ["..%2F..%2Fsettings.json", "..%5C..%5Csettings.json", "%2E%2E", "x.svg"]) {
@@ -266,8 +279,101 @@ test("endpoints: subir, servir, rechazar tipo falso, origen ajeno y traversal; /
     const send = (body) => fetch(`${base}/api/chat/${conv.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     assert.equal((await send({ text: "" })).status, 400, "sin texto ni imágenes");
     assert.equal((await send({ text: "", attachments: ["../x.png"] })).status, 400);
-    assert.equal((await send({ text: "hola", attachments: Array(6).fill(a.name) })).status, 400, "más de 5");
+    assert.equal((await send({ text: "hola", attachments: Array(11).fill(a.name) })).status, 400, "más de 10");
   } finally {
     server.kill();
   }
+});
+
+test("attachmentCapability: cada fila de la tabla, mayúsculas en la extensión y sin extensión", () => {
+  const c = (n) => att.attachmentCapability(n);
+  for (const n of ["a.png", "a.jpg", "a.jpeg", "a.gif", "a.webp"]) assert.deepEqual([c(n).cap, c(n).label], ["ve", "La ve"], n);
+  assert.deepEqual([c("a.pdf").cap, c("a.pdf").label], ["ve", "Lo lee"]);
+  for (const n of ["a.txt", "a.md", "a.csv", "a.json", "a.log", "a.js", "a.ts", "a.tsx", "a.html", "a.css", "a.xml", "a.yml", "a.sql", "a.py", "a.ps1", "a.ipynb"]) assert.deepEqual([c(n).cap, c(n).label], ["ve", "Lo lee"], n);
+  for (const n of ["a.docx", "a.odt", "a.rtf", "a.epub"]) assert.deepEqual([c(n).cap, c(n).label], ["comando", "Lo convierte"], n);
+  for (const n of ["a.xlsx", "a.xls", "a.pptx"]) assert.deepEqual([c(n).cap, c(n).label], ["comando", "Lo abre con un script"], n);
+  assert.deepEqual([c("a.zip").cap, c("a.zip").label], ["comando", "Lo descomprime"]);
+  for (const n of ["a.7z", "a.rar"]) assert.deepEqual([c(n).cap, c(n).label], ["comando", "Necesita 7-Zip"], n);
+  assert.deepEqual([c("a.heic").cap, c("a.heic").label], ["comando", "La convierte"]);
+  for (const n of ["a.mp3", "a.m4a", "a.wav", "a.ogg", "a.opus"]) assert.deepEqual([c(n).cap, c(n).label], ["no", "No lo escucha"], n);
+  for (const n of ["a.mp4", "a.mov", "a.avi", "a.mkv", "a.webm"]) assert.deepEqual([c(n).cap, c(n).label], ["no", "No lo ve"], n);
+  for (const n of ["a.exe", "a.msi", "a.dll", "a.iso", "sinextension", ""]) assert.deepEqual([c(n).cap, c(n).label], ["no", "No lo abre"], n);
+  assert.equal(c("FOTO.PNG").cap, "ve");
+  assert.equal(c("Planilla.XLSX").cap, "comando");
+  assert.equal(c("Makefile").cap, "no");
+  assert.equal(typeof c("a.pdf").hint, "string");
+  assert.match(c("a.pdf").hint, /20 páginas/);
+});
+
+test("modelAttachmentLines: el texto de cada nivel", () => {
+  const dir = "C:\\ws\\a\\";
+  const it = (n, mime) => ({ name: n, path: dir + n, mime });
+  const L = (...x) => att.modelAttachmentLines(x);
+  assert.equal(L(it("1-aaaaaaaa.png", "image/png")), `[Imagen adjunta: ${dir}1-aaaaaaaa.png]`);
+  assert.equal(L(it("1-aaaaaaaa-doc.pdf", "application/pdf")), `[PDF adjunto: ${dir}1-aaaaaaaa-doc.pdf]`);
+  assert.equal(L(it("1-aaaaaaaa-notas.txt")), `[Archivo de texto adjunto: ${dir}1-aaaaaaaa-notas.txt]`);
+  assert.equal(L(it("1-aaaaaaaa-plan.xlsx")), `[Archivo adjunto (.xlsx): ${dir}1-aaaaaaaa-plan.xlsx. Read no lo abre: leelo con un comando o un script, sin modificar el original.]`);
+  assert.equal(L(it("1-aaaaaaaa-todo.zip")), `[Archivo adjunto (.zip): ${dir}1-aaaaaaaa-todo.zip. Read no lo abre: descomprimilo en una carpeta temporal y leé lo de adentro.]`);
+  assert.equal(L(it("1-aaaaaaaa-voz.m4a")), `[Archivo adjunto (.m4a): ${dir}1-aaaaaaaa-voz.m4a. No lo podés escuchar ni ver: decilo y no inventes su contenido.]`);
+  assert.match(L(it("1-aaaaaaaa-x.exe")), /^\[Archivo adjunto \(\.exe\): .*No lo podés escuchar ni ver/);
+  assert.equal(L(it("1-aaaaaaaa.png", "image/png"), it("1-bbbbbbbb-voz.m4a")).split("\n").length, 2);
+  assert.equal(att.altAttachmentLines([it("1-aaaaaaaa-voz.m4a")]), `[Archivo adjunto que este proveedor no puede ver: ${dir}1-aaaaaaaa-voz.m4a]`);
+});
+
+test("saveAttachment: el nombre original se sanea y queda adentro de la carpeta de la conversación", async () => {
+  const hostile = [
+    ["../../x.exe", "x", "exe"],
+    ["..\\..\\y.EXE", "y", "exe"],
+    ["a<b>:c|d?.TXT", "a_b__c_d_", "txt"],
+    ["con\u0000nulo\u0007.md", "con_nulo_", "md"],
+    ["Informe  final (v2).docx", "Informe  final \\(v2\\)", "docx"],
+    ["..", "archivo", "bin"],
+    ["", "archivo", "bin"],
+    ["sin-extension", "sin-extension", "bin"],
+  ];
+  for (const [orig, base, ext] of hostile) {
+    const a = await att.saveAttachment({ root: ROOT, convId: "ssssssss", buf: Buffer.from("datos"), originalName: orig });
+    assert.match(a.name, new RegExp(`^\\d{13}-[0-9a-f]{8}-${base}\\.${ext}$`), orig);
+    assert.equal(a.path, path.join(ROOT, "ssssssss", a.name), orig);
+    assert.ok(existsSync(a.path), orig);
+    assert.equal(att.resolveAttachment(ROOT, "ssssssss", a.name), a.path, orig);
+  }
+  const largo = await att.saveAttachment({ root: ROOT, convId: "ssssssss", buf: Buffer.from("datos"), originalName: "n".repeat(300) + ".txt" });
+  assert.ok(largo.name.length <= 13 + 1 + 8 + 1 + 80 + 1 + 10, "nombre acotado");
+  assert.match(largo.name, /\.txt$/);
+  const may = await att.saveAttachment({ root: ROOT, convId: "ssssssss", buf: Buffer.from("datos"), originalName: "Foto.TXT" });
+  assert.match(may.name, /-Foto\.txt$/, "extensión en minúsculas, el nombre conserva su forma");
+  assert.equal(may.originalName, "Foto.TXT");
+});
+
+test("saveAttachment: los bytes deciden el tipo, no la extensión", async () => {
+  const png = await att.saveAttachment({ root: ROOT, convId: "tttttttt", buf: PDF, originalName: "foto.png" });
+  assert.match(png.name, /-foto\.pdf$/);
+  assert.equal(png.mime, "application/pdf");
+  assert.equal(png.cap, "ve");
+  const falsa = await att.saveAttachment({ root: ROOT, convId: "tttttttt", buf: Buffer.from("soy texto"), originalName: "foto.png" });
+  assert.match(falsa.name, /-foto\.bin$/, "una extensión de imagen sin bytes de imagen se guarda como archivo común");
+  assert.equal(falsa.mime, null);
+  assert.equal(falsa.cap, "no");
+  const real = await att.saveAttachment({ root: ROOT, convId: "tttttttt", buf: PNG, originalName: "captura.jpg" });
+  assert.match(real.name, /-captura\.png$/);
+  assert.equal(real.cap, "ve");
+  assert.equal(real.label, "La ve");
+  const xl = await att.saveAttachment({ root: ROOT, convId: "tttttttt", buf: Buffer.from("PK"), originalName: "plan.xlsx" });
+  assert.deepEqual([xl.cap, xl.label, xl.originalName], ["comando", "Lo abre con un script", "plan.xlsx"]);
+});
+
+test("resolveAttachment: acepta los nombres nuevos y los viejos, rechaza traversal y extensiones raras", () => {
+  const ok = (n) => assert.equal(att.resolveAttachment(ROOT, "aaaaaaaa", n), path.join(ROOT, "aaaaaaaa", n), n);
+  const no = (n) => assert.equal(att.resolveAttachment(ROOT, "aaaaaaaa", n), null, n);
+  ok("1763550000000-0a1b2c3d.png");
+  ok("1763550000000-0a1b2c3d-informe final.xlsx");
+  ok("1763550000000-0a1b2c3d-Año 2026 (v2).docx");
+  no("1763550000000-0a1b2c3d-..\\x.exe");
+  no("1763550000000-0a1b2c3d-../x.exe");
+  no("1763550000000-0a1b2c3d-a..b.exe");
+  no("1763550000000-0a1b2c3d-x.");
+  no("1763550000000-0a1b2c3d-x.e/x");
+  no("..\\1763550000000-0a1b2c3d.png");
+  no("x.exe");
 });

@@ -249,7 +249,11 @@ function render(src, plain) {
       const r = readList(lines, i);
       i = r.next;
       out.push(listsHtml(r.items, 0, r.items.length));
-      if (!plain) { const figs = imageFigures(localImagePaths(r.items.map((it) => it.text).join("\n"))); if (figs) out.push(figs); }
+      if (!plain) {
+        const txt = r.items.map((it) => it.text).join("\n");
+        const figs = imageFigures(localImagePaths(txt)); if (figs) out.push(figs);
+        const files = fileCards(localFilePaths(txt)); if (files) out.push(files);
+      }
       continue;
     }
     if (!line.trim()) { i++; continue; }
@@ -260,6 +264,8 @@ function render(src, plain) {
     const shown = figs ? para.map(stripImageTags).filter((l) => l.trim()) : para;
     if (shown.length) out.push(`<p>${shown.map(inline).join("<br>")}</p>`);
     if (figs) out.push(figs);
+    const files = plain ? "" : fileCards(localFilePaths(para.join("\n")));
+    if (files) out.push(files);
   }
   return out.join("");
 }
@@ -304,28 +310,35 @@ export function stripActionBlocks(text) {
     .replace(/```a?s?i?s?t?e?n?t?e?$/, (m) => (m.length > 3 ? "" : m));
 }
 
-/** Agranda las imágenes locales (a[data-img-zoom]) en cualquier parte de la página: un solo oyente en el documento, en captura. */
-export function installImageZoom(doc = document) {
-  const zoom = (src) => {
-    const box = doc.createElement("div");
-    box.className = "img-lightbox";
-    box.setAttribute("role", "dialog");
-    box.setAttribute("aria-label", "Imagen agrandada");
-    const img = doc.createElement("img");
-    img.src = src; img.alt = "Imagen agrandada";
-    box.appendChild(img);
-    const close = () => { box.remove(); doc.removeEventListener("keydown", onKey, true); };
-    const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
-    box.addEventListener("click", close);
-    doc.addEventListener("keydown", onKey, true);
-    doc.body.appendChild(box);
-    return box;
-  };
-  doc.addEventListener("click", (e) => {
-    const a = e.target && e.target.closest && e.target.closest("[data-img-zoom]");
-    if (!a) return;
-    e.preventDefault(); e.stopPropagation();
-    zoom(a.getAttribute("href"));
-  }, true);
-  return zoom;
+// ---------- archivos locales (rutas absolutas de Windows a cualquier archivo que no sea imagen) ----------
+const FILE_BARE = /(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|?*\]\[`]+/g;
+const IMG_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
+
+/**
+ * Rutas absolutas de archivos (cualquier extensión salvo imágenes) en el texto, en orden y sin repetir.
+ * Sin relativas ni URLs, sin carpetas (sin extensión) y sin el punto o la coma con que cierra la oración.
+ * Solo busca; el server decide si las sirve y la tarjeta mira si el archivo existe.
+ */
+export function localFilePaths(text) {
+  const s = String(text || "").replace(IMG_TAGGED, " ");
+  const found = [];
+  for (const m of s.matchAll(FILE_BARE)) {
+    const t = m[0].replace(/[.,;:!)]+$/, "");
+    if (!/\.[A-Za-z0-9]{1,10}$/.test(t) || IMG_FILE.test(t) || found.includes(t)) continue;
+    found.push(t);
+  }
+  return found;
+}
+
+/** Tarjeta de un archivo que armó el asistente: tipo, nombre, quién lo armó, Abrir y Mostrar en la carpeta. La hidrata app.js (tamaño, o "Ya no está en la carpeta"). */
+export function fileCard(p) {
+  const name = String(p).split(/[\\/]/).pop();
+  const ext = (name.includes(".") ? name.split(".").pop() : "").slice(0, 4).toUpperCase();
+  return `<div class="fcard" data-local-file="${esc(p)}"><span class="fico">${esc(ext || "FILE")}</span><div class="fmeta"><div class="fname" title="${esc(p)}">${esc(name)}</div><div class="fsub"><span data-file-size></span>Lo armó el asistente</div></div><div class="fact"><button type="button" class="btn sm" data-file-open>Abrir</button><button type="button" class="btn sm" data-file-reveal>Mostrar en la carpeta</button></div></div>`;
+}
+
+/** Tarjetas de archivos locales debajo del texto. Cadena vacía si no hay rutas. */
+export function fileCards(paths) {
+  if (!paths || !paths.length) return "";
+  return `<div class="md-files">${paths.map(fileCard).join("")}</div>`;
 }

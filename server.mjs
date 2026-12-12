@@ -29,7 +29,7 @@ import { projectFromSessionName } from "./lib/transcripts.mjs";
 import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened } from "./lib/actions-io.mjs";
 import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay } from "./lib/queue.mjs";
 import os from "node:os";
-import { readLocalImage, localImageRoots } from "./lib/localimage.mjs";
+import { readLocalImage, resolveLocalFile, localImageRoots } from "./lib/localimage.mjs";
 import { EMPTY_SESSIONS, applySessionEvent, listSessions, uniqueSessionName } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
@@ -101,6 +101,7 @@ const STATIC = {
   "/tokens.css": ["tokens.css", "text/css; charset=utf-8"],
   "/lg.css": ["lg.css", "text/css; charset=utf-8"],
   "/md.js": ["md.js", "text/javascript; charset=utf-8"],
+  "/visor.js": ["visor.js", "text/javascript; charset=utf-8"],
   "/suggest.js": ["suggest.js", "text/javascript; charset=utf-8"],
   "/hoy.js": ["hoy.js", "text/javascript; charset=utf-8"],
   "/icons.js": ["icons.js", "text/javascript; charset=utf-8"],
@@ -174,18 +175,20 @@ async function readBody(req, limit = 1_000_000) {
   if (!raw) return {};
   try { return JSON.parse(raw); } catch { throw Object.assign(new Error("JSON inválido."), { status: 400 }); }
 }
-// Cuerpo binario (imágenes del chat): sin parsear, con tope de tamaño.
+// Cuerpo binario (adjuntos del chat): sin parsear, con tope de tamaño.
 async function readRaw(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > limit) throw Object.assign(new Error("La imagen pasa los 10 MB."), { status: 413 });
+    if (size > limit) throw Object.assign(new Error("El archivo pasa los 25 MB."), { status: 413 });
     chunks.push(c);
   }
   return Buffer.concat(chunks);
 }
-// Imágenes del chat (v6): data/chat/adjuntos/<conversación>/. Se borran cuando la conversación se purga del todo.
+/** Content-Disposition de una descarga (el nombre va en UTF-8 por RFC 5987). */
+const downloadDisposition = (name) => `attachment; filename*=UTF-8''${encodeURIComponent(String(name)).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())}`;
+// Adjuntos del chat (v6): data/chat/adjuntos/<conversación>/. Se borran cuando la conversación se purga del todo.
 const ATTACH_DIR = path.join(CHAT_DIR, "adjuntos");
 // Solo pedidos desde la propia UI: frena que otra página del navegador le pegue al server.
 function sameOrigin(req) {
@@ -1856,6 +1859,10 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" });
       return res.end(await readFile(path.join(PUBLIC, file)));
     }
+    if (m === "GET" && pathname === "/lib/attachcap.mjs") {
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" });
+      return res.end(await readFile(path.join(ROOT, "lib", "attachcap.mjs")));
+    }
     if (m === "GET" && pathname === "/lib/prep.mjs") {
       res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" });
       return res.end(await readFile(path.join(ROOT, "lib", "prep.mjs")));
@@ -2725,17 +2732,25 @@ const server = http.createServer(async (req, res) => {
       await ensureLive(am[1]).catch(() => {});
       return json(res, 200, { ok: true, live: live.stats });
     }
-    // Imágenes: POST sube una (cuerpo binario crudo, el tipo sale de los magic bytes), GET la sirve.
+    // Adjuntos: POST sube uno (cuerpo binario crudo, nombre original en X-File-Name con encodeURIComponent,
+    // el tipo sale de los magic bytes), GET lo sirve: imagen y PDF inline, todo lo demás como descarga.
     const atm = /^\/api\/chat\/([a-z0-9-]+)\/attachments(?:\/([^/]+))?$/i.exec(pathname);
     if (atm && m === "POST" && !atm[2]) {
       if (!(await getConversation(atm[1]))) return json(res, 404, { error: "No existe esa conversación." });
-      const a = await saveAttachment({ root: ATTACH_DIR, convId: atm[1], buf: await readRaw(req, MAX_ATTACH_BYTES) });
-      return json(res, 200, { ...a, url: `/api/chat/${atm[1]}/attachments/${a.name}` });
+      let originalName = "";
+      try { originalName = decodeURIComponent(String(req.headers["x-file-name"] || "")); } catch { originalName = ""; }
+      const a = await saveAttachment({ root: ATTACH_DIR, convId: atm[1], buf: await readRaw(req, MAX_ATTACH_BYTES), originalName });
+      return json(res, 200, { ...a, url: `/api/chat/${atm[1]}/attachments/${encodeURIComponent(a.name)}` });
     }
     if (atm && m === "GET" && atm[2]) {
-      const p = resolveAttachment(ATTACH_DIR, atm[1], atm[2]);
-      if (!p || !existsSync(p)) return json(res, 404, { error: "No existe esa imagen." });
-      res.writeHead(200, { "Content-Type": contentTypeFor(p), "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=31536000, immutable" });
+      let atName = null;
+      try { atName = decodeURIComponent(atm[2]); } catch { /* nombre mal codificado: 404 */ }
+      const p = atName ? resolveAttachment(ATTACH_DIR, atm[1], atName) : null;
+      if (!p || !existsSync(p)) return json(res, 404, { error: "No existe ese archivo." });
+      const type = contentTypeFor(p);
+      const head = { "Content-Type": type || "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=31536000, immutable" };
+      if (!type) head["Content-Disposition"] = downloadDisposition(atName);
+      res.writeHead(200, head);
       return res.end(await readFile(p));
     }
     // Imagen local que aparece en un mensaje (ruta absoluta): solo lectura y solo bajo carpetas permitidas.
@@ -2744,6 +2759,23 @@ const server = http.createServer(async (req, res) => {
       if (!r.ok) return json(res, r.status, { error: r.error });
       res.writeHead(200, { "Content-Type": r.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=60" });
       return res.end(r.buf);
+    }
+    // Archivo cualquiera que armó el asistente: GET lo baja (siempre como descarga, nada se ejecuta en el origen
+    // de la app) y POST /api/reveal lo muestra en el Explorador. Mismas raíces permitidas que las imágenes locales.
+    if (m === "GET" && pathname === "/api/local-file") {
+      const r = await resolveLocalFile(url.searchParams.get("path"), localImageRoots({ attachDir: ATTACH_DIR, tmp: os.tmpdir() }));
+      if (!r.ok) return json(res, r.status, { error: r.error });
+      // info=1: solo dice si está y cuánto pesa (para las tarjetas de archivos), sin bajarlo.
+      if (url.searchParams.get("info") === "1") return json(res, 200, { ok: true, name: r.name, size: r.size });
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": downloadDisposition(r.name), "X-Content-Type-Options": "nosniff", "Content-Length": r.size, "Cache-Control": "no-store" });
+      return res.end(await readFile(r.path));
+    }
+    if (m === "POST" && pathname === "/api/reveal") {
+      const body = await readBody(req);
+      const r = await resolveLocalFile(body && body.path, localImageRoots({ attachDir: ATTACH_DIR, tmp: os.tmpdir() }));
+      if (!r.ok) return json(res, r.status, { error: r.error });
+      if (!isTestServer() && process.platform === "win32") execFile("explorer.exe", [`/select,${r.path}`], () => {});
+      return json(res, 200, { ok: true });
     }
     if (cm && m === "POST" && cm[2]) return chatSend(res, cm[1], await readBody(req));
 

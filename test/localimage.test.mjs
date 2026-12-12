@@ -82,3 +82,84 @@ test("server: GET /api/local-image sirve la imagen del temp y rechaza el resto",
     assert.equal((await fetch(`${base}/api/local-image`)).status, 400);
   } finally { server.kill(); await exited; }
 });
+
+// Archivos locales de cualquier tipo (los que arma el asistente): /api/local-file y /api/reveal
+import { resolveLocalFile } from "../lib/localimage.mjs";
+
+test("resolveLocalFile: acepta cualquier tipo de archivo adentro de una raíz; rechaza traversal, relativas, carpetas y afuera", async () => {
+  const { allowed, outside, roots } = setup();
+  writeFileSync(path.join(allowed, "informe.xlsx"), "PK");
+  writeFileSync(path.join(outside, "secreto.txt"), "no");
+  mkdirSync(path.join(allowed, "carpeta"));
+  const ok = await resolveLocalFile(path.join(allowed, "informe.xlsx"), roots);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.size, 2);
+  assert.equal(ok.name, "informe.xlsx");
+  assert.equal((await resolveLocalFile(path.join(allowed, "notas.txt"), roots)).ok, true);
+  assert.equal((await resolveLocalFile(path.join(allowed, "qr.png"), roots)).ok, true, "una imagen también se puede abrir como archivo");
+  const st = async (p) => (await resolveLocalFile(p, roots)).status;
+  assert.equal(await st(path.join(allowed, "no-esta.xlsx")), 404);
+  assert.equal(await st(path.join(allowed, "carpeta")), 404, "una carpeta no es un archivo");
+  assert.equal(await st("informe.xlsx"), 400, "relativa");
+  assert.equal(await st(`${allowed}${path.sep}..${path.sep}fuera${path.sep}secreto.txt`), 400, "traversal");
+  assert.equal(await st(`${allowed}/../fuera/secreto.txt`), 400, "traversal con /");
+  assert.equal(await st(path.join(outside, "secreto.txt")), 403, "fuera de las raíces");
+  assert.equal(await st(""), 400);
+  assert.equal(await st(`${allowed}${path.sep}informe.xlsx\0.txt`), 400, "byte nulo");
+  assert.equal((await resolveLocalFile(undefined, roots)).status, 400);
+});
+
+test("resolveLocalFile: un enlace simbólico que sale de la raíz no se sigue", async (t) => {
+  const { allowed, outside, roots } = setup();
+  writeFileSync(path.join(outside, "secreto.txt"), "no");
+  try { symlinkSync(path.join(outside, "secreto.txt"), path.join(allowed, "enlace.txt")); } catch { t.skip("sin permiso para crear enlaces simbólicos"); return; }
+  assert.equal((await resolveLocalFile(path.join(allowed, "enlace.txt"), roots)).status, 403);
+});
+
+test("server: GET /api/local-file descarga el archivo y POST /api/reveal valida la ruta", { timeout: 40000 }, async () => {
+  const { allowed, outside } = setup(); // dentro del temp del usuario: carpeta permitida
+  writeFileSync(path.join(allowed, "informe.html"), "<script>alert(1)</script>");
+  writeFileSync(path.join(outside, "x.txt"), "x");
+  const data = mkdtempSync(path.join(tmpdir(), "asis-lf-data-"));
+  const empty = mkdtempSync(path.join(tmpdir(), "asis-lf-tx-"));
+  const port = 4732;
+  const server = spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
+    env: { ...process.env, ASISTENTE_PORT: String(port), ASISTENTE_DATA: data, ASISTENTE_NO_DESKTOP: "1", ASISTENTE_TRANSCRIPTS: empty, ASISTENTE_CLAUDE_PROJECTS: empty }, stdio: "ignore", windowsHide: true,
+  });
+  const exited = new Promise((r) => server.on("exit", r));
+  const base = `http://127.0.0.1:${port}`;
+  const get = (p) => fetch(`${base}/api/local-file?path=${encodeURIComponent(p)}`);
+  const reveal = (p, headers = {}) => fetch(`${base}/api/reveal`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ path: p }) });
+  try {
+    for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* arranca */ } await sleep(150); }
+    const ok = await get(path.join(allowed, "informe.html"));
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get("content-disposition"), /^attachment; filename\*=UTF-8''informe\.html/);
+    assert.equal(ok.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(ok.headers.get("content-type"), "application/octet-stream");
+    assert.equal(await ok.text(), "<script>alert(1)</script>");
+    assert.equal((await get(path.join(allowed, "qr.png"))).headers.get("content-type"), "application/octet-stream");
+    assert.equal((await get(`${allowed}/../fuera/x.txt`)).status, 400, "traversal");
+    assert.equal((await get(path.join(outside, "x.txt"))).status, 200, "el temp entero es una raíz permitida");
+    assert.equal((await get("C:\\Windows\\win.ini")).status, 403, "afuera de las raíces");
+    assert.equal((await get("relativa.txt")).status, 400);
+    assert.equal((await get(path.join(allowed, "no-esta.txt"))).status, 404);
+    assert.equal((await fetch(`${base}/api/local-file`)).status, 400);
+    const info = await fetch(`${base}/api/local-file?info=1&path=${encodeURIComponent(path.join(allowed, "informe.html"))}`);
+    assert.equal(info.status, 200);
+    assert.match(info.headers.get("content-type"), /application\/json/);
+    assert.deepEqual(await info.json(), { ok: true, name: "informe.html", size: 25 }, "info=1 no baja el archivo, solo dice si está y cuánto pesa");
+    assert.equal((await fetch(`${base}/api/local-file?info=1&path=${encodeURIComponent(path.join(allowed, "no-esta.txt"))}`)).status, 404);
+    assert.equal((await fetch(`${base}/api/local-file?info=1&path=${encodeURIComponent("C:\\Windows\\win.ini")}`)).status, 403);
+
+    const r = await reveal(path.join(allowed, "informe.html"));
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { ok: true });
+    assert.equal((await reveal(`${allowed}/../fuera/x.txt`)).status, 400, "traversal");
+    assert.equal((await reveal("C:\\Windows\\win.ini")).status, 403);
+    assert.equal((await reveal("relativa.txt")).status, 400);
+    assert.equal((await reveal(path.join(allowed, "no-esta.txt"))).status, 404);
+    assert.equal((await reveal(path.join(allowed, "informe.html"), { Origin: "http://evil.example" })).status, 403);
+    assert.equal((await fetch(`${base}/api/reveal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 400);
+  } finally { server.kill(); await exited; }
+});

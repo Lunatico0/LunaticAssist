@@ -121,7 +121,7 @@ test("renderMarkdown: una ruta de imagen muestra la miniatura con la ruta chica;
   assert.equal(imageFigures([]), "");
 });
 
-import { stripImageTags, installImageZoom } from "../public/md.js";
+import { stripImageTags } from "../public/md.js";
 test("la línea [Imagen adjunta: ...] no queda como texto: solo la miniatura y la ruta chica", () => {
   const solo = renderMarkdown(String.raw`[Imagen adjunta: E:\Workspace\qr.png]`);
   assert.doesNotMatch(solo, /Imagen adjunta/);
@@ -134,35 +134,8 @@ test("la línea [Imagen adjunta: ...] no queda como texto: solo la miniatura y l
   assert.match(renderMarkdown("```\n[Imagen adjunta: E:/a.png]\n```"), /Imagen adjunta/, "en código se deja tal cual");
 });
 
-test("el enlace de la miniatura no abre pestaña ni ventana: lo toma el visor", () => {
+test("el enlace de la miniatura no abre pestaña ni ventana: lo toma el visor (public/visor.js)", () => {
   assert.doesNotMatch(renderMarkdown("E:/Workspace/a.png"), /target=/);
-});
-
-test("installImageZoom: un clic en la miniatura, aunque nazca después, abre el visor; clic o Esc lo cierran", () => {
-  const listeners = {};
-  const body = { kids: [], appendChild(n) { this.kids.push(n); n.remove = () => { this.kids = this.kids.filter((k) => k !== n); }; } };
-  const mk = (tag) => ({ tag, attrs: {}, kids: [], className: "", setAttribute(k, v) { this.attrs[k] = v; }, appendChild(n) { this.kids.push(n); }, addEventListener(t, f) { (this.l ||= {})[t] = f; } });
-  const doc = { body, createElement: mk, addEventListener(t, f, cap) { (listeners[t] ||= []).push({ f, cap }); }, removeEventListener(t, f) { listeners[t] = (listeners[t] || []).filter((x) => x.f !== f); } };
-  installImageZoom(doc);
-  const click = listeners.click.find((x) => x.cap);
-  assert.ok(click, "el oyente de clic va en captura sobre el documento");
-  let prevented = false;
-  const link = { getAttribute: () => "/api/local-image?path=E%3A%2Fa.png" };
-  const target = { closest: (sel) => (sel === "[data-img-zoom]" ? link : null) };
-  click.f({ target, preventDefault() { prevented = true; }, stopPropagation() {} });
-  assert.ok(prevented);
-  assert.equal(body.kids.length, 1);
-  assert.equal(body.kids[0].className, "img-lightbox");
-  assert.equal(body.kids[0].kids[0].src, "/api/local-image?path=E%3A%2Fa.png");
-  const esc = listeners.keydown[0].f;
-  esc({ key: "Escape", stopPropagation() {} });
-  assert.equal(body.kids.length, 0, "Esc cierra");
-  click.f({ target, preventDefault() {}, stopPropagation() {} });
-  body.kids[0].l.click();
-  assert.equal(body.kids.length, 0, "el clic en el visor cierra");
-  const other = { closest: () => null };
-  click.f({ target: other, preventDefault() { throw new Error("no debía"); }, stopPropagation() {} });
-  assert.equal(body.kids.length, 0, "un clic en otra cosa no hace nada");
 });
 
 import { imageFigure } from "../public/md.js";
@@ -178,6 +151,33 @@ test("app.js no conserva miniaturas ni visores sueltos: todo pasa por imageFigur
   const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../public/app.css", import.meta.url), "utf8");
   for (const old of ["msg-gen", "att-thumb", 'class="msg-att"']) { assert.ok(!src.includes(old), "quedó " + old + " en app.js"); assert.ok(!new RegExp("\\." + old.replace(/class="|"/g, "") + "[ {:]").test(css), "quedó " + old + " en el css"); }
-  assert.equal((src.match(/imageFigure\(/g) || []).length >= 3, true, "vista previa, adjuntos y generadas usan el componente");
+  assert.equal((src.match(/imageFigure\(/g) || []).length >= 2, true, "adjuntos enviados y generadas usan el componente (la bandeja tiene sus miniaturas .thumb)");
   assert.ok(!/<a [^`]*target="_blank"[^`]*><img/.test(src), "ninguna miniatura abre otra pestaña");
+});
+
+// archivos locales que arma el asistente (cualquier tipo salvo imagen)
+import { localFilePaths, fileCards } from "../public/md.js";
+test("localFilePaths: rutas absolutas de Windows de cualquier tipo, sin repetir; ignora relativas, URLs e imágenes", () => {
+  const t = String.raw`Armé el informe: E:\Workspace\x\informe.xlsx y también ` + "`E:/Workspace/x/datos.csv`" + String.raw`, de nuevo E:\Workspace\x\informe.xlsx. ` + "Pasé `C:/tmp/a b.zip`.";
+  assert.deepEqual(localFilePaths(t), [String.raw`E:\Workspace\x\informe.xlsx`, "E:/Workspace/x/datos.csv"]);
+  assert.deepEqual(localFilePaths("ver ./informe.xlsx, data\\x.docx, https://x.com/a.zip y C:/tmp/foto.png, " + String.raw`[Imagen adjunta: E:\a\b.jpg]`), [], "relativas, URLs e imágenes no");
+  assert.deepEqual(localFilePaths("fin de oración E:/w/notas.txt."), ["E:/w/notas.txt"], "sin el punto final");
+  assert.deepEqual(localFilePaths("una carpeta E:/Workspace/x/ y E:/Workspace/y"), [], "sin extensión no es un archivo");
+  assert.deepEqual(localFilePaths(""), []);
+  assert.deepEqual(localFilePaths(undefined), []);
+});
+
+test("renderMarkdown: una ruta de archivo muestra la tarjeta con Abrir y Mostrar en la carpeta; en código y citas no", () => {
+  const h = renderMarkdown("Listo, quedó en E:/Workspace/x/informe.xlsx para vos.");
+  assert.match(h, /<div class="md-files"><div class="fcard"[^>]*data-local-file="E:\/Workspace\/x\/informe\.xlsx"/);
+  assert.match(h, /data-file-open/);
+  assert.match(h, /data-file-reveal/);
+  assert.match(h, /informe\.xlsx/);
+  assert.match(h, /Lo armó el asistente/);
+  assert.doesNotMatch(renderMarkdown("```\nE:/Workspace/x/informe.xlsx\n```"), /fcard/);
+  assert.doesNotMatch(renderMarkdown("> E:/Workspace/x/informe.xlsx"), /fcard/);
+  assert.match(renderMarkdown("- el archivo: E:/Workspace/x/a.zip"), /<ul>.*<\/ul><div class="md-files">/);
+  assert.doesNotMatch(renderMarkdown("Mirá E:/Workspace/x/a.png"), /fcard/, "las imágenes siguen siendo miniaturas");
+  assert.equal(fileCards([]), "");
+  assert.match(fileCards(["E:/a/<b>.zip"]), /&lt;b&gt;\.zip/, "escapa el nombre");
 });
