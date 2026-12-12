@@ -829,17 +829,9 @@ body[data-fit] .content { flex: 1; min-height: 0; max-width: none; padding: 0; o
 .att-tray[hidden] { display: none; }
 .att-tray + .chat-foot { border-top: 0; }
 .att-tray[aria-busy="true"] { opacity: .6; }
-.att-thumb { position: relative; width: 72px; height: 72px; border-radius: var(--radius-xs); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); }
-.att-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.att-thumb .lg-btn { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; min-height: 24px; padding: 0; background: var(--glass-3); }
-.att-thumb .lg-btn svg { width: 14px; height: 14px; }
 #chat-host[data-drop] { outline: 2px dashed var(--brand-ink); outline-offset: -6px; }
 #chat-host[data-drop] .msgs { background: var(--brand-soft); }
 .msg-atts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-bottom: var(--space-2); }
-.msg-att { display: block; width: 120px; height: 120px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); }
-.msg-att img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.msg-att:hover { border-color: var(--brand-ink); }
-.msg-att:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
 .msg-att-file { display: inline-flex; align-items: center; gap: var(--space-2); width: auto; height: auto; padding: 8px 12px; border: 1px solid var(--glass-edge); border-radius: var(--radius-sm); background: var(--glass-2); color: var(--ink); font-size: 14px; line-height: 20px; text-decoration: none; }
 .att-file { position: relative; display: inline-flex; align-items: center; gap: var(--space-2); max-width: 220px; min-height: 72px; padding: 8px 40px 8px 12px; border: 1px solid var(--glass-edge); border-radius: var(--radius-xs); background: var(--glass-2); color: var(--ink); font-size: 14px; line-height: 20px; }
 .att-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -853,17 +845,17 @@ body[data-fit] .content { flex: 1; min-height: 0; max-width: none; padding: 0; o
 .msg-sources ol { margin: 0; padding-left: 22px; }
 .msg-sources a { color: var(--brand-ink); overflow-wrap: anywhere; }
 .md-imgs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0; }
-.md-img { margin: 0; max-width: 220px; }
+.md-img { position: relative; margin: 0; max-width: 220px; }
+.md-img .lg-btn { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; min-height: 24px; padding: 0; background: var(--glass-3); }
+.md-img .lg-btn svg { width: 14px; height: 14px; }
+.att-tray .md-img { width: 96px; }
+.att-tray .md-img img { max-height: 72px; }
 .md-img a { display: block; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); cursor: zoom-in; }
 .md-img a:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
 .md-img img { display: block; max-width: 100%; max-height: 180px; width: auto; margin: 0 auto; }
 .md-img figcaption { margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .img-lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: rgba(0, 0, 0, .78); cursor: zoom-out; }
 .img-lightbox img { max-width: 100%; max-height: 100%; background: #fff; border-radius: var(--radius-sm); }
-.msg-gens { display: flex; flex-direction: column; gap: var(--space-2); }
-.msg-gen { display: block; max-width: 100%; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--glass-edge); background: var(--glass-2); }
-.msg-gen img { display: block; max-width: 100%; height: auto; }
-.msg-gen:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
 /* Proveedores de IA (diseño Plan-Proveedores) */
 .prov-wrap { display: flex; flex-direction: column; gap: var(--space-3); }
 .pv { padding: 14px 16px; border-radius: var(--radius-md); background: var(--glass-2); border: 1px solid var(--glass-edge); display: flex; flex-direction: column; gap: 12px; transition: opacity var(--dur-quick) linear; }

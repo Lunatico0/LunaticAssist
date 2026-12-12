@@ -164,3 +164,20 @@ test("installImageZoom: un clic en la miniatura, aunque nazca después, abre el 
   click.f({ target: other, preventDefault() { throw new Error("no debía"); }, stopPropagation() {} });
   assert.equal(body.kids.length, 0, "un clic en otra cosa no hace nada");
 });
+
+import { imageFigure } from "../public/md.js";
+import { readFileSync } from "node:fs";
+test("imageFigure: un solo componente para adjuntos, vista previa, generadas y rutas locales; el botón de quitar queda fuera del enlace", () => {
+  const h = imageFigure("blob:http://x/1", "foto.png", { alt: "foto", extra: '<button data-att-remove="0">x</button>' });
+  assert.match(h, /^<figure class="md-img"><a href="blob:http:\/\/x\/1" data-img-zoom title="Agrandar la imagen"><img src="blob:http:\/\/x\/1" alt="foto" loading="lazy"><\/a><button data-att-remove="0">x<\/button><figcaption class="mono" title="foto\.png">foto\.png<\/figcaption><\/figure>$/);
+  assert.doesNotMatch(h, /<a[^>]*>(?:(?!<\/a>)[^])*<button/, "el botón no está dentro del enlace: quitar no abre el visor");
+  assert.match(imageFigure("/u", "a<b>.png"), /title="a&lt;b&gt;\.png"/, "escapa el nombre");
+  assert.match(imageFigures(["E:/a.png"]), /^<div class="md-imgs"><figure class="md-img">/);
+});
+test("app.js no conserva miniaturas ni visores sueltos: todo pasa por imageFigure", () => {
+  const src = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../public/app.css", import.meta.url), "utf8");
+  for (const old of ["msg-gen", "att-thumb", 'class="msg-att"']) { assert.ok(!src.includes(old), "quedó " + old + " en app.js"); assert.ok(!new RegExp("\\." + old.replace(/class="|"/g, "") + "[ {:]").test(css), "quedó " + old + " en el css"); }
+  assert.equal((src.match(/imageFigure\(/g) || []).length >= 3, true, "vista previa, adjuntos y generadas usan el componente");
+  assert.ok(!/<a [^`]*target="_blank"[^`]*><img/.test(src), "ninguna miniatura abre otra pestaña");
+});

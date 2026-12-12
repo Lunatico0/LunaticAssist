@@ -1,6 +1,6 @@
 // UI del asistente en JS vanilla sobre Lunatic Glass. Sin build: módulos ES.
 import { icon } from "/icons.js";
-import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures, stripImageTags, installImageZoom } from "/md.js";
+import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures, imageFigure, stripImageTags, installImageZoom } from "/md.js";
 import { ghostFor, tabComplete, createDrafts } from "/suggest.js";
 import * as T from "/lib/time.mjs";
 import { computePrep, describePrep } from "/lib/prep.mjs";
@@ -2020,7 +2020,7 @@ function trayHtml() {
   return S.chat.att.map((a, i) => {
     const quitar = btn(`Quitar ${a.file.name || "adjunto"}`, { variant: "glass", size: "sm", icon: "x", iconOnly: true, attrs: `data-att-remove="${i}"` });
     if (a.file.type === "application/pdf") return `<div class="att-file" role="listitem">${icon("clip")}<span class="att-file-name">${esc(a.file.name || "PDF")}</span>${quitar}</div>`;
-    return `<div class="att-thumb" role="listitem"><img src="${a.url}" alt="${esc(a.file.name || "Imagen")}">${quitar}</div>`;
+    return `<div role="listitem">${imageFigure(a.url, a.file.name || "Imagen", { alt: a.file.name || "Imagen", extra: quitar })}</div>`;
   }).join("");
 }
 function paintTray() {
@@ -2124,10 +2124,10 @@ async function submitComposer(ta, { think = false } = {}) {
 }
 function msgAttachments(m) {
   if (!m.attachments || !m.attachments.length || !S.chat.conv) return "";
-  return `<div class="msg-atts">${m.attachments.map((a, i) => {
+  return `<div class="md-imgs msg-atts">${m.attachments.map((a, i) => {
     const url = attUrl(S.chat.conv.id, a.name);
-    if (a.mime === "application/pdf" || /\.pdf$/i.test(String(a.name || ""))) return `<a class="msg-att msg-att-file" href="${url}" target="_blank" rel="noopener" title="Abrir el PDF en otra pestaña">${icon("clip")}<span>PDF adjunto ${i + 1}</span></a>`;
-    return `<a class="msg-att" href="${url}" target="_blank" rel="noopener" title="Abrir la imagen en otra pestaña"><img src="${url}" alt="Imagen adjunta ${i + 1}" loading="lazy"></a>`;
+    if (a.mime === "application/pdf" || /\.pdf$/i.test(String(a.name || ""))) return `<a class="msg-att-file" href="${url}" target="_blank" rel="noopener" title="Abrir el PDF en otra pestaña">${icon("clip")}<span>PDF adjunto ${i + 1}</span></a>`;
+    return imageFigure(url, a.name || `Imagen adjunta ${i + 1}`, { alt: `Imagen adjunta ${i + 1}` });
   }).join("")}</div>`;
 }
 /** La conversación que el usuario tiene abierta es la activa: el proceso vivo del chat la sigue. */
@@ -2166,13 +2166,13 @@ function msgSources(m) {
   if (!list.length) return "";
   return `<div class="msg-sources"><p class="xs strong" id="src-${esc(m.id)}">Fuentes</p><ol aria-labelledby="src-${esc(m.id)}">${list.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join("")}</ol></div>`;
 }
-/** Imágenes que generó un proveedor: abren en otra pestaña (la app no tiene visor propio). */
+/** Imágenes que generó un proveedor: misma miniatura y mismo visor que el resto. */
 function msgImages(m) {
   const list = (m.images || []).filter((a) => a && a.name);
   if (!list.length) return "";
-  return `<div class="msg-gens">${list.map((a) => {
+  return `<div class="md-imgs">${list.map((a) => {
     const url = `/api/generated-images/${encodeURIComponent(a.name)}`;
-    return `<a class="msg-gen" href="${url}" target="_blank" rel="noopener" title="Abrir la imagen en otra pestaña"><img src="${url}" alt="Imagen generada" loading="lazy"></a>`;
+    return imageFigure(url, a.name, { alt: "Imagen generada" });
   }).join("")}</div>`;
 }
 function actionChips(m) {

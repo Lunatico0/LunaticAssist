@@ -285,13 +285,15 @@ export function localImagePaths(text) {
   return found;
 }
 
-/** Miniaturas (que se agrandan al hacer clic) con la ruta chica debajo. Cadena vacía si no hay rutas. */
+/** Una miniatura que se agranda al hacer clic, con el nombre o la ruta chica en una línea. extra: HTML que va sobre la miniatura (ej. el botón de quitar). */
+export function imageFigure(url, caption, { alt = "Imagen", extra = "" } = {}) {
+  return `<figure class="md-img"><a href="${esc(url)}" data-img-zoom title="Agrandar la imagen"><img src="${esc(url)}" alt="${esc(alt)}" loading="lazy"></a>${extra}<figcaption class="mono" title="${esc(caption)}">${esc(caption)}</figcaption></figure>`;
+}
+
+/** Miniaturas de rutas locales con la ruta chica debajo. Cadena vacía si no hay rutas. */
 export function imageFigures(paths) {
   if (!paths || !paths.length) return "";
-  return `<div class="md-imgs">${paths.map((p) => {
-    const url = `/api/local-image?path=${encodeURIComponent(p)}`;
-    return `<figure class="md-img"><a href="${esc(url)}" data-img-zoom title="Agrandar la imagen"><img src="${esc(url)}" alt="Imagen" loading="lazy"></a><figcaption class="mono" title="${esc(p)}">${esc(p)}</figcaption></figure>`;
-  }).join("")}</div>`;
+  return `<div class="md-imgs">${paths.map((p) => imageFigure(`/api/local-image?path=${encodeURIComponent(p)}`, p)).join("")}</div>`;
 }
 
 /** Saca los bloques ```asistente-action (completos o a medio escribir) del texto visible. */
