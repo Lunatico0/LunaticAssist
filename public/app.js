@@ -11,7 +11,7 @@ import { paletteItems } from "/palette.js";
 import { createActivityMarker } from "/deckread.js";
 import * as V from "/vista.js";
 import * as SES from "/sesiones-ui.js";
-import { mountProviders, fallbackNotice as fallbackText, claudeLimitUntil, AJ_SECS, AJ_GROUPS, STEPPERS, stepValue, searchAjustes, navStatus, modelsChanged, resetModelsPatch, chatChain, chatLine, hoursHelp } from "/providers-ui.js";
+import { mountProviders, fallbackNotice as fallbackText, navAlert, meState, claudeLimitUntil, AJ_SECS, AJ_GROUPS, STEPPERS, stepValue, searchAjustes, navStatus, modelsChanged, resetModelsPatch, chatChain, chatLine, hoursHelp } from "/providers-ui.js";
 // Import tolerante: con un server viejo (sin /lib/notes.mjs) la app sigue andando, solo sin el bloque de mejoras.
 const NOTES = await import("/lib/notes.mjs").catch(() => null);
 
@@ -4504,20 +4504,29 @@ function ajContext() {
   const d = spend.data;
   return {
     settings: S.settings, status: st, M: AJ_MODELS, chatName: ajChatName(),
+    missingKey: PV.providers().filter((p) => p.activo && !(p.status || {}).keySaved && (p.status || {}).keySource !== "env").length,
     weeklyPct: uv.seven_day.pct, todayTokens: d && d.today ? d.today.effective : undefined,
     repos: ajGh.st === "ok" ? ((ajGh.data && ajGh.data.repos) || []).length : undefined, ghOk: Boolean(ajGh.data && ajGh.data.gh && ajGh.data.gh.state === "ok"),
   };
 }
 function ajNavHtml() {
   const ctx = ajContext();
-  return AJ_GROUPS.map((g) => `<p class="anav-g">${esc(g.label)}</p>${AJ_SECS.filter((x) => x.group === g.id).map((x) => {
-    const stt = navStatus(x.id, ctx);
-    return `<button type="button" class="anav" data-aj-sec="${x.id}" aria-current="${x.id === ajSec && !ajQuery ? "true" : "false"}"><span class="l">${esc(x.label)}</span><span class="s">${esc(x.sub)}</span>${stt ? `<span class="st">${stt.tone === "neutral" ? "" : `<span class="sdot" data-t="${stt.tone}"></span>`}${esc(stt.text)}</span>` : ""}</button>`;
-  }).join("")}`).join("");
+  return AJ_GROUPS.map((g) => `<div class="lgrp">${AJ_SECS.filter((x) => x.group === g.id).map((x) => {
+    const al = navAlert(x.id, ctx);
+    return `<button type="button" class="lrow" data-aj-sec="${x.id}" aria-current="${x.id === ajSec && !ajQuery ? "true" : "false"}"><span class="sq" data-c="${x.color}">${icon(x.icon)}</span><span class="l">${esc(x.label)}</span>${al ? `<span class="bdg" data-t="${al.tone}">${esc(al.text)}</span>` : ""}</button>`;
+  }).join("")}</div>`).join("");
+}
+/** Estado de Lunatic y barras de uso, arriba de la columna. */
+function ajMeHtml() {
+  const me = meState(ajContext()), uv = usageView(S.usage, new Date());
+  const bar = (name, w) => `<div class="mb"><span class="xs muted">${name}</span><span class="mtr2"><i style="width:${w.pct === null ? 0 : Math.min(100, w.pct)}%"></i></span><span class="xs mono">${w.pct === null ? "s/d" : w.pct + " %"}</span></div>`;
+  return `<div class="me"><span class="lg-brand-mark owl" aria-hidden="true" style="width:40px;height:40px"><img src="/icon.svg" alt=""></span><div class="col" style="gap:1px;min-width:0;flex:1"><span class="strong">${esc(S.profile.appName)}</span><span class="xs muted ellipsis"><span class="sdot" data-t="${me.tone}" style="display:inline-block;margin-right:6px"></span>${esc(me.text)}</span></div></div><div class="mebars">${bar("5 h", uv.five_hour)}${bar("Semana", uv.seven_day)}</div>`;
 }
 function paintAjNav() {
   const el = $("#aj-nav");
   if (el) el.innerHTML = ajNavHtml();
+  const me = $("#aj-me");
+  if (me) me.innerHTML = ajMeHtml();
 }
 function paintAjMain() {
   const head = $("#aj-head"), sc = $("#aj-scroll");
@@ -4541,7 +4550,7 @@ function renderAjustes(main) {
   const fk = f && (f.id ? { name: "id", value: f.id } : [...f.attributes].find((a) => a.name.startsWith("data-") && !["data-size", "data-icon-only", "data-variant"].includes(a.name)));
   main.innerHTML = `<div class="ab">
     <aside class="lg-glass colp ab-nav" data-level="1" aria-label="Secciones de ajustes">
-      <div class="ab-top"><h1 class="ptitle">Ajustes</h1><label class="sr-only" for="aj-q">Buscar un ajuste</label><input id="aj-q" class="inp" type="search" autocomplete="off" placeholder="Buscar un ajuste" value="${esc(ajQuery)}"></div>
+      <div id="aj-me"></div><div class="ab-top"><label class="sr-only" for="aj-q">Buscar un ajuste</label><input id="aj-q" class="inp" type="search" autocomplete="off" placeholder="Buscar un ajuste" value="${esc(ajQuery)}"></div>
       <nav class="sc ab-list" id="aj-nav" aria-label="Secciones"></nav>
       <p class="xs muted ab-foot">Todo se guarda apenas lo cambiás. Nada de esta pantalla usa Claude.</p></aside>
     <section class="lg-glass colp amain" data-level="1" aria-labelledby="sec-h"><div class="ahead" id="aj-head"></div><div class="sc" id="aj-scroll"></div></section></div>`;
