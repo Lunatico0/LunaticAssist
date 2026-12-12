@@ -9,7 +9,7 @@ const t = (hhmm) => `2026-11-25T${hhmm}:00.000Z`;
 test("applySessionEvent: open, out e in arman la entrada; no muta el índice", () => {
   let idx = applySessionEvent(EMPTY_SESSIONS, { type: "open", name: "acme-api", project: "Acme", cwd: "C:\\work\\acme", openedBy: "asistente", at: t("10:00") });
   assert.deepEqual(idx.sessions["acme-api"], {
-    name: "acme-api", project: "Acme", cwd: "C:\\work\\acme", openedBy: "asistente", lastInAt: null, lastOutAt: t("10:00"), lastSummary: null, closedAt: null, closedBy: null,
+    name: "acme-api", project: "Acme", cwd: "C:\\work\\acme", openedBy: "asistente", lastInAt: null, lastOutAt: t("10:00"), lastSummary: null, closedAt: null, closedBy: null, openedAt: t("10:00"), model: null, effort: null,
   });
   assert.deepEqual(EMPTY_SESSIONS, { version: 1, sessions: {} });
   idx = applySessionEvent(idx, { type: "in", name: "acme-api", at: t("10:20"), summary: "Arranqué con la migración" });

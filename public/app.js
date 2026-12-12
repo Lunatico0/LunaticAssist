@@ -10,6 +10,7 @@ import * as H from "/hoy.js";
 import { paletteItems } from "/palette.js";
 import { createActivityMarker } from "/deckread.js";
 import * as V from "/vista.js";
+import * as SES from "/sesiones-ui.js";
 import { mountProviders, fallbackNotice as fallbackText, claudeLimitUntil, AJ_SECS, AJ_GROUPS, STEPPERS, stepValue, searchAjustes, navStatus, modelsChanged, resetModelsPatch, chatChain, chatLine, hoursHelp } from "/providers-ui.js";
 // Import tolerante: con un server viejo (sin /lib/notes.mjs) la app sigue andando, solo sin el bloque de mejoras.
 const NOTES = await import("/lib/notes.mjs").catch(() => null);
@@ -42,7 +43,7 @@ const S = {
   ag: { project: "all", q: "", showAll: new Set() },
   // Sesiones: hilo elegido (nombre de la sesión), filtros, pedidos mandados con "Pedir" por sesión
   // ({ at, text }), borradores por sesión y el popover "Abrir".
-  ses: { sel: null, project: "all", q: "", pending: {}, drafts: {}, asking: null, open: false, openProject: "", openText: "", tab: "conversacion", changes: { name: null }, mem: { project: null }, recipes: {} },
+  ses: { sel: null, view: "open", q: "", pending: {}, drafts: {}, asking: null, newProject: "", tab: "conversacion", changes: { name: null }, mem: { project: null }, recipes: {}, vcount: null },
   // Vista (6.1): lista de hoy (dataFor: la sesión con la que se pidió, null = todas), archivo elegido
   // (ruta), tamaño del visor, código o diseño, y el pedido de cambio.
   vista: { data: null, dataFor: undefined, session: null, sel: null, size: "escritorio", code: false, asking: false, draft: "", err: null, es: null, art: { links: [], autoHeld: null, error: null }, publishing: false,
@@ -1376,7 +1377,7 @@ async function hoyClick(e) {
   }
   if (e.target.closest("[data-sess-open]")) return openSessionDialog();
   const ss = e.target.closest("[data-sess]");
-  if (ss) { S.ses.sel = ss.dataset.sess; S.ses.project = "all"; S.ses.q = ""; location.hash = "#/sesiones"; return; }
+  if (ss) { S.ses.sel = ss.dataset.sess; S.ses.q = ""; location.hash = "#/sesiones"; return; }
   if (e.target.closest("[data-day-close]")) return toggleDay(false);
   if (e.target.closest("[data-closing-open]")) return openClosing(false);
   if (e.target.closest("[data-weekly-open]")) return openWeekly();
@@ -2689,95 +2690,148 @@ function agClick(e) {
 }
 
 // ---------- vista: Sesiones ----------
-// Lista de hilos (asistente y cada sesión de Claude Code) a la izquierda y el hilo elegido a la
-// derecha. "Pedir" no le escribe a la sesión: le deja el pedido al asistente en su chat, y nada
-// vuelve solo a una sesión. Se repinta por partes para no perder la búsqueda ni el borrador.
+// Tres columnas (SESIONES-UI.md): la lista por lo que te necesita cada sesión, la sesión elegida con sus pestañas y
+// el resumen del día. "Pedir" no le escribe a la sesión: le deja el pedido al asistente en su chat, y nada vuelve
+// solo a una sesión. Se repinta por partes para no perder la búsqueda ni el borrador. La lógica pura (grupos,
+// motivo de "te necesita", barra de contexto, línea de tiempo) está en public/sesiones-ui.js.
 const sesMe = () => (S.agents && S.agents.live && S.agents.live.name) || "";
 /** Hilos con los pedidos de "Pedir" encima; el que ya tuvo respuesta se olvida. */
 function sesThreads() {
   const a = S.agents || { messages: [] };
   const me = sesMe();
-  return H.sessionThreads(a.messages, { me, rootProject: S.profile.rootProject, sessions: S.sessions || [] }).map((t) => {
-    const p = S.ses.pending[t.name];
-    if (!p) return t;
-    const x = H.applyPending(t, p, me);
-    if (x.answered && S.ses.asking !== t.name) delete S.ses.pending[t.name];
-    return x;
-  });
+  const base = H.sessionThreads(a.messages, { me, rootProject: S.profile.rootProject, sessions: S.sessions || [] });
+  const r = SES.resolvePending(base, S.ses.pending, me, S.ses.asking);
+  S.ses.pending = r.pending;
+  return r.threads;
 }
-/** Hilo a mostrar: el elegido; una sesión del registro sin mensajes todavía; o el primero visible. */
-function sesCurrent(all, visible) {
-  // El nombre elegido puede venir del registro (otras mayúsculas que el hilo): misma clave que lib/sessions.
-  const sel = S.ses.sel ? H.sessionKey(S.ses.sel) : "";
-  let t = sel ? all.find((x) => H.sessionKey(x.name) === sel) : null;
-  if (!t && sel) {
-    const s = (S.sessions || []).find((x) => H.sessionKey(x.name) === sel);
-    if (s) {
-      t = { key: `reg:${s.name}`, name: s.name, msgs: [], count: 0, projects: s.project ? [s.project] : [], project: s.project || "Otros", last: null, lastFromMe: false, waiting: s.state === "trabajando", session: s, preview: "" };
-      if (S.ses.pending[s.name]) t = H.applyPending(t, S.ses.pending[s.name], sesMe());
-    }
+/**
+ * Las sesiones de la lista: las del registro y los hilos de /api/agents que el registro todavía no conoce.
+ * Una con un pedido sin contestar cuenta como Trabajando.
+ */
+function sesList() {
+  const reg = S.sessions || [];
+  const threads = sesThreads();
+  const byKey = new Map(threads.map((t) => [H.sessionKey(t.name), t]));
+  const known = new Set(reg.map((s) => H.sessionKey(s.name)));
+  const out = reg.map((s) => {
+    const t = byKey.get(H.sessionKey(s.name));
+    const x = t && !s.lastSummary ? { ...s, lastSummary: t.preview } : s;
+    return S.ses.pending[s.name] ? { ...x, state: "trabajando", closedAt: null, closedBy: null } : x;
+  });
+  for (const t of threads) {
+    if (known.has(H.sessionKey(t.name))) continue;
+    out.push({ name: t.name, project: t.projects[0] || null, cwd: null, state: t.waiting ? "trabajando" : "en espera", lastSummary: t.preview, lastInAt: t.last ? t.last.ts : null, lastOutAt: null, openedBy: null, closedAt: null, closedBy: null, synthetic: true });
   }
-  return t || visible[0] || all[0] || null;
+  return out;
+}
+/** La sesión elegida; sin elección (o una que ya no existe), la primera de la lista. */
+function sesCurrent(list) {
+  const k = S.ses.sel ? H.sessionKey(S.ses.sel) : "";
+  const hit = k && list.find((s) => H.sessionKey(s.name) === k);
+  if (hit) return hit;
+  const first = SES.groupSessions(list)[0];
+  const { open, closed } = SES.splitSessions(list);
+  return (first && first.items[0]) || open[0] || closed[0] || null;
+}
+/** El hilo de mensajes de una sesión; sin mensajes todavía, uno vacío (con su pedido pendiente si hay). */
+function sesThreadOf(s) {
+  const k = H.sessionKey(s.name);
+  const t = sesThreads().find((x) => H.sessionKey(x.name) === k);
+  if (t) return t;
+  const empty0 = { key: `reg:${s.name}`, name: s.name, msgs: [], count: 0, projects: s.project ? [s.project] : [], project: s.project || "Otros", last: null, lastFromMe: false, waiting: s.state === "trabajando", session: s, preview: "" };
+  return S.ses.pending[s.name] ? H.applyPending(empty0, S.ses.pending[s.name], sesMe()) : empty0;
 }
 const sesWhen = (ts) => relTime(ts).replace(/^hoy /, "");
+const sesLastIso = (s) => { const t = SES.lastActivityMs(s); return t ? new Date(t).toISOString() : null; };
+/** Los ítems abiertos de la cola que son de esta sesión (de ahí sale el motivo de "te necesita"). */
+const sesQueueItems = (name) => (S.queue || []).filter((i) => H.sessionKey(i.from || "") === H.sessionKey(name));
+const sesRegOf = (name) => (S.sessions || []).find((x) => H.sessionKey(x.name) === H.sessionKey(name)) || null;
+const sesTab = () => SES.tabForWidth(S.ses.tab, window.innerWidth);
+const clockHM = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }); };
 function renderSesiones(main) {
   document.body.dataset.fit = "1";
   if (!S.agents) {
-    main.innerHTML = `<div class="ses-body"><section class="lg-glass panel list-pane" data-level="1">${skeleton(5)}</section><section class="lg-glass panel thread-pane" data-level="1">${skeleton(6)}</section></div>`;
+    main.innerHTML = `<div class="sb"><section class="lg-glass colp sb-list" data-level="1">${skeleton(5)}</section><section class="lg-glass colp smain" data-level="1">${skeleton(6)}</section></div>`;
     loadAgents().then(() => S.route === "sesiones" && render());
     return;
   }
-  if (Date.now() - spend.at > 60000) loadSpend().then(() => S.route === "sesiones" && paintSesList());
-  main.innerHTML = `<div class="ses-body" id="ses-body">
-    <section class="lg-glass panel list-pane" data-level="1" aria-labelledby="t-list">
-      <div class="phead ses-phead"><h1 class="ptitle" id="t-list">Sesiones</h1><span class="xs muted">últimos 7 días</span><span class="grow"></span>${btn("Abrir", { variant: "glass", size: "sm", icon: "plus", attrs: `data-ses-open aria-expanded="${S.ses.open}" aria-haspopup="dialog"` })}</div>
-      <div class="ses-filters">
-        <div class="search">${icon("search", 16)}<label for="ses-q" class="sr-only">Buscar</label><input id="ses-q" type="search" autocomplete="off" placeholder="Buscar por sesión o texto" value="${esc(S.ses.q)}"></div>
-        <div class="ses-chips" id="ses-chips" role="group" aria-label="Filtrar por proyecto"></div>
+  if (Date.now() - spend.at > 60000) loadSpend().then(() => S.route === "sesiones" && paintSesSide());
+  // Una sesión cerrada elegida (por ejemplo desde Hoy) abre la lista en Cerradas.
+  const first = sesCurrent(sesList());
+  if (first) S.ses.view = first.closedAt || first.state === "cerrada" ? "closed" : "open";
+  main.innerHTML = `<div class="sb" id="ses-body">
+    <aside class="lg-glass colp sb-list" data-level="1" aria-labelledby="t-list">
+      <div class="sb-top">
+        <div class="sb-title"><h1 class="ptitle" id="t-list">Sesiones</h1><span class="grow"></span>${btn("+ Nueva sesión", { variant: "primary", size: "sm", attrs: "data-ses-new aria-haspopup=\"dialog\"" })}</div>
+        <div class="search">${icon("search", 16)}<label for="ses-q" class="sr-only">Buscar</label><input id="ses-q" type="search" autocomplete="off" placeholder="Buscar por sesión, proyecto o texto" value="${esc(S.ses.q)}"></div>
+        <div id="ses-seg"></div>
       </div>
-      <div class="ses-rows" id="ses-rows"></div>
-    </section>
-    <section class="lg-glass panel thread-pane" data-level="1" aria-labelledby="t-thread" id="ses-thread"></section>
-    <div id="ses-pop"></div>
+      <div class="sc sb-rows" id="ses-rows" role="list" aria-label="Sesiones"></div>
+      <p class="xs muted sb-foot">Arriba, las que te necesitan. Rama, commits y CI salen de git y gh en tu PC: mirarlos no usa Claude.</p>
+    </aside>
+    <section class="lg-glass colp smain" data-level="1" aria-labelledby="t-thread" id="ses-thread"></section>
+    <aside class="lg-glass colp sside" data-level="1" aria-label="Resumen de la sesión" id="ses-side"></aside>
   </div>`;
   paintSes(true);
-  paintOpenPop();
   const q = $("#ses-q", main);
   let tmr;
   q.addEventListener("input", () => { clearTimeout(tmr); tmr = setTimeout(() => { S.ses.q = q.value; paintSesList(); }, 180); });
   main.onclick = sesClick;
   main.oninput = (e) => {
     if (e.target.id === "ses-ask") S.ses.drafts[e.target.dataset.name] = e.target.value;
-    if (e.target.id === "op-ta") S.ses.openText = e.target.value;
-    if (e.target.id === "op-proj") { S.ses.openProject = e.target.value; paintOpenChips(); }
   };
-  main.onkeydown = (e) => {
-    if (e.target.id === "ses-ask" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sesAsk(); }
-    if (e.key === "Escape" && S.ses.open) { e.preventDefault(); e.stopPropagation(); toggleOpenPop(false); }
-  };
+  main.onkeydown = sesKey;
+  // Cruzar los 1280 px cambia la columna del resumen por la pestaña (y al revés).
+  if (!sesMq) {
+    sesMq = window.matchMedia(`(min-width: ${SES.RESUMEN_BREAKPOINT}px)`);
+    sesMq.addEventListener("change", () => { if (S.route === "sesiones" && $("#ses-body")) paintSes(true); });
+  }
 }
-/** Repinta la lista y el hilo. full: también el pie con el campo de "Pedir" (cambió el hilo elegido). */
+let sesMq = null;
+/** Repinta la lista, el hilo y el resumen. full: también el pie con el campo de "Pedir" (cambió el hilo elegido). */
 function paintSes(full) {
   paintSesList();
   paintSesThread(full);
+  paintSesSide();
+}
+function sesRowHtml(s, curKey) {
+  const v = SES.stateView(s.state);
+  const when = sesLastIso(s);
+  const spent = spendTodayOf(s.name);
+  return `<button type="button" class="sit" role="listitem" data-ses-sel="${esc(s.name)}" aria-current="${H.sessionKey(s.name) === curKey}">
+    <span class="sd" data-s="${v.s}" aria-hidden="true"></span><span class="nm">${esc(s.name)}</span><span class="tm">${when ? esc(sesWhen(when)) : ""}</span>
+    <span class="sr-only">${esc(v.label)}.</span><span class="sm2">${esc(s.lastSummary || "Sin mensajes todavía")}${spent ? ` · ${H.formatTokens(spent)} hoy` : ""}</span></button>`;
+}
+function sesMatches(s, q) {
+  const n = String(q || "").trim().toLowerCase();
+  if (!n) return true;
+  return [s.name, s.project, s.lastSummary].some((x) => String(x || "").toLowerCase().includes(n));
 }
 function paintSesList() {
-  const host = $("#ses-rows"), chipsHost = $("#ses-chips");
+  const host = $("#ses-rows");
   if (!host) return;
-  const all = sesThreads();
-  const projects = [...new Set(all.map((t) => t.project))];
-  if (S.ses.project !== "all" && !projects.includes(S.ses.project)) projects.push(S.ses.project);
-  chipsHost.innerHTML = ["all", ...projects].map((p) => `<button type="button" class="chip-btn" data-ses-proj="${esc(p)}" aria-pressed="${p === S.ses.project}">${p === "all" ? "Todos" : esc(p)}</button>`).join("");
-  const visible = H.filterThreads(all, { project: S.ses.project, q: S.ses.q });
-  const cur = sesCurrent(all, visible);
-  const rows = H.groupThreads(visible).map((g) => `<p class="proj">${esc(g.name)}</p>${g.threads.map((t) => `<button type="button" class="trow" data-ses-sel="${esc(t.name)}" aria-current="${Boolean(cur && cur.name === t.name)}">
-      <span class="row trow-top"><span class="dot" data-tone="${t.tone}" aria-hidden="true"></span><span class="sr-only">${esc(t.stateLabel)}: </span><span class="handle ellipsis grow">${esc(t.name)}</span>${spendTodayOf(t.name) ? `<span class="xs muted mono" title="Gasto de hoy (tokens efectivos)">${H.formatTokens(spendTodayOf(t.name))}</span>` : ""}<span class="xs muted">${esc(sesWhen(t.last.ts))}</span></span>
-      <span class="xs muted clamp2 trow-sub">${esc(t.preview)}</span>
-      ${t.waiting ? `<span class="xs strong trow-sub trow-wait">Trabajando en tu pedido</span>` : ""}</button>`).join("")}`).join("");
-  const err = S.agents && S.agents.error ? `<p class="xs muted trow-sub">No pude leer los mensajes: ${esc(S.agents.error)}</p>` : "";
-  host.innerHTML = err + (rows || (all.length
-    ? empty("search", "Nada con ese filtro", "Probá con otra búsqueda o con Todos.")
-    : empty("agents", "Todavía no hay mensajes", "Cuando el asistente y una sesión se escriban, aparece acá.")));
+  const all = sesList();
+  const cur = sesCurrent(all), curKey = cur ? H.sessionKey(cur.name) : "";
+  const shown = all.filter((s) => sesMatches(s, S.ses.q));
+  const { closed } = SES.splitSessions(all);
+  const nOpen = all.length - closed.length;
+  const seg = $("#ses-seg");
+  seg.innerHTML = segmented("sesview", [{ value: "open", label: `Abiertas ${nOpen}` }, { value: "closed", label: `Cerradas ${closed.length}` }], S.ses.view, "Qué sesiones ver", "sm");
+  bindSegmented(seg, "sesview", (v) => { S.ses.view = v; paintSesList(); });
+  requestAnimationFrame(() => placeThumbs(seg));
+  const err = S.agents && S.agents.error ? `<p class="xs muted sb-err">No pude leer los mensajes: ${esc(S.agents.error)}</p>` : "";
+  let rows;
+  if (S.ses.view === "closed") {
+    const list = SES.splitSessions(shown).closed;
+    rows = list.map((s) => sesRowHtml(s, curKey)).join("") || (all.length ? empty("search", closed.length ? "Nada con esa búsqueda" : "Ninguna cerrada", closed.length ? "Probá con otra búsqueda." : "Las que cierres quedan acá.") : "");
+  } else {
+    const groups = SES.groupSessions(shown);
+    rows = groups.map((g) => `<div class="sgrp" role="presentation"><span>${esc(g.label)}</span><span class="n">${g.items.length}</span></div>${g.items.map((s) => sesRowHtml(s, curKey)).join("")}`).join("")
+      || (all.length ? empty("search", nOpen ? "Nada con esa búsqueda" : "Ninguna abierta", nOpen ? "Probá con otra búsqueda." : "Abrí una con + Nueva sesión.") : empty("agents", "Todavía no hay sesiones", "Abrí una con + Nueva sesión o esperá a que una le escriba al asistente."));
+  }
+  const focusKey = document.activeElement && document.activeElement.closest && document.activeElement.closest("#ses-rows") ? document.activeElement.dataset.sesSel : null;
+  host.innerHTML = err + rows;
+  if (focusKey) { const b = [...host.querySelectorAll("[data-ses-sel]")].find((x) => x.dataset.sesSel === focusKey); if (b) b.focus(); }
 }
 function sesLiveHtml() {
   const lv = S.agents && S.agents.live;
@@ -2788,20 +2842,19 @@ function sesLiveHtml() {
     : `Proceso vivo apagado${lv.enabled === false ? " en Ajustes" : ""}: las sesiones le contestan al buzón del asistente.`;
   return `<div class="live"><span class="dot" data-tone="${lv.running ? "success" : "muted"}" aria-hidden="true"></span><span class="grow">${text}</span><span>Despertares hoy <span class="mono">${esc(w.text)}</span></span></div>`;
 }
-/** Git y GitHub de la sesión abierta (del registro), con el aviso de gh si no anda. */
+/** Tira de git de la sesión (rama, commits, sin commitear, PR y CI) y el aviso de gh si no anda. */
 function sesGitHtml(name) {
-  const key = String(name || "").toLowerCase();
-  const s = (S.sessions || []).find((x) => String(x.name).toLowerCase() === key);
+  const s = sesRegOf(name);
   const bar = s ? gitBarHtml(s) : "";
   const gh = ghStatusHtml();
-  return bar || gh ? `<div class="ses-git">${bar}${gh}</div>` : "";
+  return bar || gh ? `<div class="gstrip">${bar}${gh}</div>` : "";
 }
-/** "Cerrar sesión" o "Reabrir" según el estado en el registro; sin entrada en el registro, nada. */
+/** "Cerrar" o "Reabrir" según el estado en el registro; sin entrada en el registro, nada. */
 function sesCloseBtn(name) {
-  const s = (S.sessions || []).find((x) => H.sessionKey(x.name) === H.sessionKey(name));
+  const s = sesRegOf(name);
   if (!s) return "";
   const closed = s.state === "cerrada";
-  return btn(closed ? "Reabrir" : "Cerrar sesión", { variant: "ghost", size: "sm", icon: closed ? "refresh" : "check", attrs: `data-ses-close="${esc(s.name)}" data-closed="${closed}"` });
+  return btn(closed ? "Reabrir" : "Cerrar", { variant: "ghost", size: "sm", icon: closed ? "refresh" : "check", attrs: `data-ses-close="${esc(s.name)}" data-closed="${closed}"` });
 }
 async function sesToggleClosed(name, wasClosed) {
   try {
@@ -2809,8 +2862,52 @@ async function sesToggleClosed(name, wasClosed) {
     toast(wasClosed ? `${name} reabierta` : r.discarded ? `${name} cerrada, ${r.discarded} ${r.discarded === 1 ? "ítem descartado" : "ítems descartados"}` : `${name} cerrada`, "success");
     await Promise.all([loadSessions(), loadQueue()]);
     renderTopbar();
+    S.ses.view = wasClosed ? "open" : "closed";
     paintSes(true);
   } catch (err) { toast(err.message, "danger"); }
+}
+/** Aviso amarillo de lo que la sesión necesita de vos (permiso o pregunta); "" si no te necesita. */
+function sesNeedHtml(s) {
+  if (s.state !== "te necesita") return "";
+  const r = SES.needReason(sesQueueItems(s.name));
+  if (!r) return "";
+  const at = r.at ? clockHM(r.at) : "";
+  const since = at ? ` desde las ${at}` : "";
+  const clip140 = (t) => (t.length > 140 ? `${t.slice(0, 139).trimEnd()}...` : t);
+  if (r.kind === "permission") {
+    return `<div class="need" role="status"><div class="grow need-t"><p class="strong">Esperando un permiso${since}</p><p class="sm muted">${esc(clip140(r.text || r.title))}</p></div>
+      <div class="need-a">${btn("Aprobar en su terminal", { variant: "primary", size: "sm", icon: "external", attrs: `data-ses-focus="${esc(s.name)}"` })}${btn("Recordarle", { variant: "glass", size: "sm", icon: "send", attrs: `data-ses-remind="${esc(r.itemId || "")}"` })}</div></div>`;
+  }
+  if (r.kind === "question") {
+    return `<div class="need" role="status"><div class="grow need-t"><p class="strong">Te hizo una pregunta${at ? ` a las ${at}` : ""}</p><p class="sm muted">${esc(clip140(r.text || r.title))}</p></div>
+      <div class="need-a">${btn("Contestarle", { variant: "primary", size: "sm", icon: "chat", attrs: "data-ses-reply" })}</div></div>`;
+  }
+  return `<div class="need" role="status"><div class="grow need-t"><p class="strong">${r.kind === "stuck" ? `Parece trabada${since}` : "Te necesita"}</p><p class="sm muted">${esc(clip140(r.text || r.title))}</p></div>
+    <div class="need-a">${r.kind === "stuck" && r.itemId ? btn("Recordarle", { variant: "glass", size: "sm", icon: "send", attrs: `data-ses-remind="${esc(r.itemId)}"` }) : ""}</div></div>`;
+}
+/** Traer la terminal de la sesión (por nombre: no hace falta un ítem de la cola). */
+async function sesFocus(name, button) {
+  if (button) button.disabled = true;
+  try {
+    const r = await api("POST", `/api/sessions/${encodeURIComponent(name)}/focus`);
+    if (r.skipped) toast("En el server de prueba no se abre nada.", "info");
+    else if (!r.ok) toast(r.error || "No pude traer la terminal.", "danger");
+    else toast(r.found === "session" ? "Te traje su terminal" : "Te traje Windows Terminal: buscá su pestaña", r.found === "session" ? "success" : "info");
+  } catch (err) { toast(err.message, "danger"); }
+  if (button) button.disabled = false;
+}
+/** Recordarle: lo mismo que la tarjeta de Hoy (el asistente le manda el recordatorio y cierra el ítem). */
+async function sesRemind(ref, button) {
+  if (!ref) return;
+  if (button) button.disabled = true;
+  try {
+    const res = await fetch(`/api/queue/${encodeURIComponent(ref)}/remind`, { method: "POST" });
+    if (!res.ok) { const body = await res.json().catch(() => ({})); throw new Error(body.error || `Error ${res.status}`); }
+    S.queue = (S.queue || []).filter((x) => x.id !== ref);
+    await drainChatStream(res, () => toast("Recordatorio mandado", "success"));
+  } catch (err) { if (button) button.disabled = false; toast(err.message, "danger"); }
+  await Promise.all([afterChatAsk(), loadQueue()]);
+  if (S.route === "sesiones") paintSes(true);
 }
 // A4, Sesiones en pestañas: Conversación, Cambios, Memoria del proyecto y Vista (la de 6.1, que se queda como cuarta).
 const SES_TABS = [
@@ -2835,20 +2932,27 @@ function sesTabMove(cur, key) {
 function recipeChipAction(r) {
   return r.holes && r.holes.length ? { kind: "dialog", id: r.id } : { kind: "send", id: r.id };
 }
-function sesTabsHtml(cur) {
-  const on = sesTabValue(S.ses.tab), project = cur.projects[0];
-  const tabs = SES_TABS.map((t) => {
-    const label = t.value === "memoria" && project ? `Memoria de ${project}` : t.label;
-    return `<button type="button" class="ses-tab" role="tab" id="sestab-${t.value}" data-sestab="${t.value}" aria-selected="${t.value === on}" aria-controls="sespanel" tabindex="${t.value === on ? 0 : -1}">${esc(label)}</button>`;
+/** Lo que cuenta cada pestaña (el contador de la tira), o 0 si todavía no se sabe. */
+function sesTabCount(tab, s, thread, project) {
+  if (tab === "conversacion") return thread.msgs.length;
+  if (tab === "cambios") { const c = S.ses.changes; return c.name === s.name && c.data && c.data.repo ? c.data.commits.length + c.data.files.length : 0; }
+  if (tab === "memoria") return S.ses.mem.project === project && S.ses.mem.items ? S.ses.mem.items.length : 0;
+  if (tab === "vista") return S.ses.vcount && S.ses.vcount.name === s.name ? S.ses.vcount.n : 0;
+  return 0;
+}
+function sesTabsHtml(s, thread) {
+  const on = sesTab(), project = s.project || thread.projects[0] || "";
+  const tabs = SES.sesTabsFor(window.innerWidth, project).map((t) => {
+    const n = sesTabCount(t.value, s, thread, project);
+    return `<button type="button" role="tab" id="sestab-${t.value}" data-sestab="${t.value}" aria-selected="${t.value === on}" aria-controls="sespanel" tabindex="${t.value === on ? 0 : -1}">${esc(t.label)}${n ? `<span class="c">${n}</span>` : ""}</button>`;
   }).join("");
-  return `<div class="ses-tabs" role="tablist" aria-label="Qué ver de esta sesión">${tabs}</div>`;
+  return `<div class="stabs" role="tablist" aria-label="Qué ver de esta sesión">${tabs}</div>`;
 }
 function sesSelectTab(v, focus) {
-  v = sesTabValue(v);
-  if (v !== sesTabValue(S.ses.tab)) {
+  v = SES.tabForWidth(v, window.innerWidth);
+  if (v !== sesTab()) {
     S.ses.tab = v;
     if (v !== "vista") vistaWatchStop();
-    S.ses.changes = { name: null };
     S.ses.mem = { project: null };
     paintSesThread(true);
   }
@@ -2865,7 +2969,7 @@ const CI_EMPTY = {
   error: "No pude leer el CI ahora.",
 };
 function sesChangesBody(st) {
-  if (st.loading || (!st.data && !st.err)) return skeleton(4);
+  if ((st.loading && !st.data) || (!st.data && !st.err)) return skeleton(4);
   if (st.err) return empty("info", "No pude leer los cambios", esc(st.err));
   const d = st.data;
   if (!d.repo) return empty("info", d.noFolder ? "Esta sesión no tiene carpeta" : "No hay cambios para mostrar", d.noFolder ? "Sin carpeta no hay de dónde leer git." : d.error ? "No pude leer git en esta carpeta." : "Esta carpeta no es un repositorio de git.");
@@ -2887,17 +2991,20 @@ function sesChangesPanel() {
   return `<div class="ses-panel ses-changes" role="tabpanel" id="sespanel" aria-labelledby="sestab-cambios" data-tab="cambios"><div class="ses-panel-scroll" id="ses-chg-body">${sesChangesBody(S.ses.changes)}</div></div>`;
 }
 async function sesLoadChanges(name) {
-  if (S.ses.changes.name === name) return;
-  S.ses.changes = { name, data: null, err: null, loading: true };
+  const cur = S.ses.changes;
+  // Se vuelve a leer a los 30 segundos, sin tirar lo que ya se ve.
+  if (cur.name === name && (cur.loading || Date.now() - (cur.at || 0) < 30000)) return;
+  S.ses.changes = cur.name === name ? { ...cur, loading: true } : { name, data: null, err: null, loading: true };
   const body = () => { const el = $("#ses-chg-body"); if (el && S.ses.changes.name === name) el.innerHTML = sesChangesBody(S.ses.changes); };
   body();
   try {
     const data = await api("GET", `/api/sessions/${encodeURIComponent(name)}/changes`);
-    if (S.ses.changes.name === name) S.ses.changes = { name, data, err: null, loading: false };
+    if (S.ses.changes.name === name) S.ses.changes = { name, data, err: null, loading: false, at: Date.now() };
   } catch (err) {
-    if (S.ses.changes.name === name) S.ses.changes = { name, data: null, err: err.message, loading: false };
+    if (S.ses.changes.name === name) S.ses.changes = { name, data: null, err: err.message, loading: false, at: Date.now() };
   }
   body();
+  if (S.route === "sesiones" && $("#ses-body") && S.ses.changes.name === name) { paintSesSide(); sesPaintTabs(); }
 }
 // Memoria del proyecto: la lista de recuerdos de data/memory/<proyecto>.md, con agregar y borrar de a uno.
 function sesMemBody(st) {
@@ -2905,7 +3012,7 @@ function sesMemBody(st) {
   if (st.loading || !st.items) return skeleton(3);
   const n = st.items.length;
   const list = n
-    ? `<ul class="ses-rows ses-mem-list">${st.items.map((it, i) => `<li class="ses-row"><span class="grow ses-row-text">${esc(it.text)}</span><button type="button" class="ses-mem-del" data-mem-del="${i}" aria-label="Borrar este recuerdo" title="Borrar este recuerdo">${icon("trash", 16)}</button></li>`).join("")}</ul>`
+    ? `<ul class="ses-rows ses-mem-list">${st.items.map((it, i) => `<li class="ses-row"><span class="grow ses-row-text">${esc(it.text)}</span><button type="button" class="ses-mem-del" data-mem-del="${i}" aria-label="Borrar este recuerdo" title="Borrar este recuerdo">${icon("x", 16)}</button></li>`).join("")}</ul>`
     : `<p class="sm muted">Todavía no hay recuerdos.</p>`;
   const max = (st.max || 1500).toLocaleString("es-AR");
   return `${list}<p class="xs muted ses-mem-count" aria-live="polite">${n} ${n === 1 ? "recuerdo" : "recuerdos"} · tope de ${max} palabras por proyecto</p>`;
@@ -2980,68 +3087,103 @@ function sesRecipeChip(id) {
   if (a.kind === "dialog") return openRecipeDialog(name, a.id);
   return sesSend(name, `/api/sessions/${encodeURIComponent(name)}/recipe`, { id: r.id, values: {} }, `Receta: ${r.name}`);
 }
+/** Un mensaje del hilo: autor y hora antes del texto, los del asistente a la derecha, el pedido sin contestar con borde punteado. */
+function sesMsgHtml(m, me, awaiting) {
+  const v = SES.msgView(m, me);
+  const when = m.pending ? "recién" : relTime(m.ts);
+  const tag = v.recipe ? `<span class="rtag">Receta: ${esc(v.recipe)}</span>` : "";
+  const sum = m.summary && !v.mine ? `<strong>${esc(m.summary)}</strong>\n` : "";
+  const text = v.recipe ? "Le pediste esta receta." : String(m.body || "");
+  const wait = awaiting ? `<span class="rtag" data-wait>Lo mandó el asistente · esperando respuesta</span>` : "";
+  return `<li class="mg" data-me="${v.mine}" data-pend="${awaiting}"><div class="who"><span class="handle">${esc(v.author)}</span><span aria-hidden="true">·</span><span>${esc(when)}</span>${tag}${wait}</div><div class="bub">${sum}${esc(text)}</div></li>`;
+}
+function sesMsgsHtml(s, thread, me, closed) {
+  const lastIdx = thread.msgs.length - 1;
+  const last = thread.msgs[lastIdx];
+  const lastMine = Boolean(last) && SES.msgView(last, me).mine;
+  const items = thread.msgs.map((m, i) => sesMsgHtml(m, me, i === lastIdx && lastMine && (Boolean(m.pending) || (thread.waiting && !closed)))).join("");
+  const typing = !closed && (thread.waiting || s.state === "trabajando") ? `<li class="mg" aria-live="polite"><span class="typing" role="img" aria-label="${esc(s.name)} está trabajando"><i></i><i></i><i></i></span></li>` : "";
+  const none = thread.msgs.length ? "" : `<li class="xs muted smsg-wait">Todavía no hay mensajes con ${esc(s.name)}.</li>`;
+  return items + typing + none;
+}
+function sesFootHtml(s, thread, closed) {
+  const cv = SES.closedView(s);
+  if (closed) {
+    return `<div class="sfoot"><p class="sm muted">${esc(cv ? cv.text : "La cerraste. Si le pedís algo o te escribe, se reabre sola.")}</p></div>`;
+  }
+  const asking = S.ses.asking === s.name;
+  const chips = sesRecipeChips(s.name, asking);
+  const project = s.project || thread.projects[0] || "";
+  return `<div class="sfoot"><div class="rchips ses-recipes"${chips ? "" : " hidden"}><span class="eyebrow" id="ses-rec-l">Recetas</span><div class="rchips" id="ses-recipe-chips" role="group" aria-labelledby="ses-rec-l" data-name="${esc(s.name)}">${chips}</div></div>
+    <div class="comp"><label for="ses-ask" class="sr-only">Pedile algo a ${esc(s.name)}</label><textarea id="ses-ask" data-name="${esc(s.name)}" rows="2" placeholder="Pedile algo a ${esc(s.name)}"${asking ? " disabled" : ""}>${esc(S.ses.drafts[s.name] || "")}</textarea>
+    ${btn(asking ? "Pidiendo" : "Pedir", { variant: "primary", icon: "send", busy: asking, attrs: `data-ses-ask${asking ? " disabled" : ""}` })}</div>
+    <p class="xs muted ses-note"><span class="tagc" data-t="claude">Usa Claude</span> · Lo manda el asistente ${project ? `con la memoria de ${esc(project)} ` : ""}y le pide que te conteste. Ctrl + Enter para pedir.</p></div>`;
+}
+/** Qué trabajo tiene que hacer la barra superior de la sesión: nombre, proyecto, estado y botones. */
+function sesHeadHtml(s, thread, closed) {
+  const v = SES.stateView(closed ? "cerrada" : s.state);
+  const project = s.project || thread.projects[0] || "";
+  const folder = s.cwd ? String(s.cwd).split(/[\\/]/).filter(Boolean).pop() : "";
+  const sub = [project, folder].filter(Boolean).join(" · ");
+  return `<div class="shd"><div class="grow smain-t"><h2 id="t-thread">${esc(s.name)}</h2>${sub ? `<p class="sm muted">${esc(sub)}</p>` : ""}</div>${chip(v.tone, v.label)}${closed ? "" : btn("Traer su terminal", { variant: "glass", size: "sm", icon: "external", attrs: `data-ses-focus="${esc(s.name)}"` })}${sesCloseBtn(s.name)}</div>${sesGitHtml(s.name)}${sesNeedHtml(s)}<div id="ses-tabs-wrap">${sesTabsHtml(s, thread)}</div>`;
+}
+function sesPaintTabs() {
+  const wrap = $("#ses-tabs-wrap");
+  if (!wrap) return;
+  const s = sesCurrent(sesList());
+  if (!s) return;
+  const af = document.activeElement && String(document.activeElement.id || "").startsWith("sestab-") ? document.activeElement.id : "";
+  wrap.innerHTML = sesTabsHtml(s, sesThreadOf(s));
+  if (af) { const t = document.getElementById(af); if (t) t.focus(); }
+}
 function paintSesThread(full) {
   const host = $("#ses-thread");
   if (!host) return;
-  const all = sesThreads();
-  const cur = sesCurrent(all, H.filterThreads(all, { project: S.ses.project, q: S.ses.q }));
-  if (!cur) {
-    host.innerHTML = `<div class="ses-none">${empty("agents", "Ninguna sesión para mostrar", "Abrí una sesión o esperá a que alguna le escriba al asistente.")}</div>`;
+  const s = sesCurrent(sesList());
+  if (!s) {
+    host.innerHTML = `<div class="ses-none">${empty("agents", "Ninguna sesión para mostrar", "Abrí una con + Nueva sesión o esperá a que alguna le escriba al asistente.")}</div>`;
     host.dataset.name = "";
     return;
   }
-  const me = sesMe(), mark = brandMark();
-  const changed = host.dataset.name !== cur.name;
-  if (changed) full = true;
+  const thread = sesThreadOf(s), me = sesMe();
+  const closed = Boolean(s.closedAt) || s.state === "cerrada";
+  const tab = sesTab();
+  if (host.dataset.name !== s.name || host.dataset.tab !== tab) full = true;
   const list = $("#ses-msgs", host);
   const keep = !full && list ? { top: list.scrollTop, near: isNearBottom(list) } : null;
-  const msgs = cur.msgs.map((m, i) => {
-    const mine = m.from === me || m.from === "asistente (inbox)";
-    return `<li class="smsg" style="--i:${Math.min(i, 8)}"><span class="avatar" data-mine="${mine}" aria-hidden="true">${esc(H.initials(m.from, { me, mark }))}</span>
-      <div class="col smsg-body"><div class="row xs smsg-who"><span class="handle">${esc(m.from)}</span>${icon("arrowRight", 14)}<span class="sr-only">a</span><span class="handle muted">${esc(m.to)}</span><span class="muted">· ${esc(m.pending ? "recién" : relTime(m.ts))}</span>${m.pending || m.delivered === false ? `<span class="lg-chip smsg-chip" data-tone="neutral">Sin confirmar entrega</span>` : ""}</div>
-      ${m.summary ? `<p class="smsg-sum">${esc(m.summary)}</p>` : ""}<p class="sm smsg-text">${esc(m.body)}</p></div></li>`;
-  }).join("");
-  const wait = cur.waiting ? `<li class="row xs muted smsg-wait"><span class="lg-spinner" aria-hidden="true"></span>${esc(cur.name)} todavía no contestó. Cuando lo haga, te aparece en Hoy.</li>` : "";
-  const none = cur.msgs.length ? "" : `<li class="xs muted smsg-wait">Todavía no hay mensajes con ${esc(cur.name)}.</li>`;
-  const last = cur.msgs[cur.msgs.length - 1];
-  const tab = sesTabValue(S.ses.tab);
-  if (host.dataset.tab !== tab) full = true;
-  const head = `<div class="chead ses-chead"><div class="grow col ses-title"><h2 id="t-thread" class="handle">${esc(cur.name)}</h2><span class="xs muted">${cur.count} ${cur.count === 1 ? "mensaje" : "mensajes"}${last ? ` · el último ${esc(last.pending ? "recién" : relTime(last.ts))}` : ""}</span></div>${cur.projects.map((p) => chip("brand", p)).join("")}${sesCloseBtn(cur.name)}</div>${sesTabsHtml(cur)}${sesGitHtml(cur.name)}${sesLiveHtml()}`;
-  const bindTabs = () => {
-    const tl = $(".ses-tabs", host);
-    if (!tl) return;
-    tl.addEventListener("click", (e) => { const b = e.target.closest("[data-sestab]"); if (b) sesSelectTab(b.dataset.sestab, false); });
-    tl.addEventListener("keydown", (e) => {
-      const v = sesTabMove(sesTabValue(S.ses.tab), e.key);
-      if (!v) return;
-      e.preventDefault();
-      sesSelectTab(v, true);
-    });
-  };
-  // El foco no se pierde si el head se repinta por un refresco de fondo estando en una pestaña.
+  const head = sesHeadHtml(s, thread, closed);
+  // El foco no se pierde si la cabecera se repinta por un refresco de fondo estando en una pestaña.
   const af = document.activeElement && String(document.activeElement.id || "").startsWith("sestab-") ? document.activeElement.id : "";
   const restoreFocus = () => { if (af) { const t = document.getElementById(af); if (t) t.focus(); } };
-  // Pestaña Vista (6.1): lo que hizo hoy esta sesión, en el mismo visor que la pantalla Vista.
+  const bindTabs = () => {
+    const tl = $(".stabs", host);
+    if (!tl) return;
+    tl.dataset.bound = "1";
+  };
+  const place = (body) => { host.innerHTML = `<div id="ses-head">${head}</div>${body}`; host.dataset.name = s.name; host.dataset.tab = tab; bindTabs(); restoreFocus(); };
+  const project = s.project || thread.projects[0] || "";
   if (tab === "vista") {
     if (full || !$("#vista-root", host)) {
-      host.innerHTML = `<div id="ses-head">${head}</div><div class="vista-body" id="vista-root" data-mode="session" role="tabpanel" aria-labelledby="sestab-vista"></div>`;
-      mountVista($("#vista-root", host), cur.name);
+      const n = S.ses.vcount && S.ses.vcount.name === s.name ? S.ses.vcount.n : null;
+      place(`<div class="vbar"><span class="sm muted">${n === null ? "Lo que hizo hoy esta sesión" : `${n} ${n === 1 ? "archivo" : "archivos"} de hoy`}</span><a class="more" href="#/vista" data-ses-vista>Abrir en Vista</a></div><div class="vista-body" id="vista-root" data-mode="session" role="tabpanel" aria-labelledby="sestab-vista"></div>`);
+      mountVista($("#vista-root", host), s.name);
     } else $("#ses-head", host).innerHTML = head;
-    host.dataset.name = cur.name;
-    host.dataset.tab = tab;
-    bindTabs();
-    restoreFocus();
+    host.dataset.name = s.name; host.dataset.tab = tab;
+    bindTabs(); restoreFocus();
+    sesLoadAux(s.name);
+    return;
+  }
+  if (tab === "resumen") {
+    place(`<div class="ses-panel" role="tabpanel" id="sespanel" aria-labelledby="sestab-resumen" data-tab="resumen"><div class="sc" id="ses-sum-tab"></div></div>`);
+    paintSesSide();
     return;
   }
   if (tab === "cambios" || tab === "memoria") {
-    const project = cur.projects[0] || "";
-    if (full || !$("#sespanel", host)) host.innerHTML = `<div id="ses-head">${head}</div>${tab === "cambios" ? sesChangesPanel() : sesMemoryPanel(project)}`;
+    if (full || !$("#sespanel", host)) place(tab === "cambios" ? sesChangesPanel() : sesMemoryPanel(project));
     else $("#ses-head", host).innerHTML = head;
-    host.dataset.name = cur.name;
-    host.dataset.tab = tab;
-    bindTabs();
-    restoreFocus();
-    if (tab === "cambios") sesLoadChanges(cur.name);
+    host.dataset.name = s.name; host.dataset.tab = tab;
+    bindTabs(); restoreFocus();
+    if (tab === "cambios") { const body = $("#ses-chg-body", host); if (body) body.innerHTML = sesChangesBody(S.ses.changes.name === s.name ? S.ses.changes : { loading: true }); sesLoadChanges(s.name); }
     else if (project) {
       const inp = $("#ses-mem-in", host);
       if (inp && !inp.dataset.bound) {
@@ -3050,74 +3192,151 @@ function paintSesThread(full) {
       }
       sesLoadMemory(project, S.ses.mem.project === project && !full);
     }
+    sesLoadAux(s.name);
     return;
   }
+  const msgs = sesMsgsHtml(s, thread, me, closed);
   if (full || !list) {
-    const asking = S.ses.asking === cur.name;
-    const chips = sesRecipeChips(cur.name, asking), project = cur.projects[0];
-    host.innerHTML = `<div id="ses-head">${head}</div><div class="ses-panel" role="tabpanel" id="sespanel" aria-labelledby="sestab-conversacion" data-tab="conversacion"><ol class="msgs ses-msgs" id="ses-msgs" aria-label="Mensajes con ${esc(cur.name)}">${msgs}${wait}${none}</ol>
-      <div class="ses-foot"><div class="ses-recipes"${chips ? "" : " hidden"}><span class="eyebrow" id="ses-rec-l">Recetas</span><div class="ses-chips" id="ses-recipe-chips" role="group" aria-labelledby="ses-rec-l" data-name="${esc(cur.name)}">${chips}</div></div>
-      <div class="composer ses-composer"><div class="ta-wrap"><label for="ses-ask" class="sr-only">Pedirle algo a esta sesión</label><input id="ses-ask" data-name="${esc(cur.name)}" type="text" autocomplete="off" placeholder="Pedile algo a ${esc(cur.name)} (lo manda el asistente)" value="${esc(S.ses.drafts[cur.name] || "")}"${asking ? " disabled" : ""}></div>
-      ${btn("Receta", { variant: "glass", icon: "list", attrs: `data-ses-recipe="${esc(cur.name)}"${asking ? " disabled" : ""}` })}${cur.projects.length ? btn("Memoria", { variant: "glass", icon: "info", attrs: `data-ses-memory="${esc(cur.projects[0])}"` }) : ""}${btn(asking ? "Pidiendo" : "Pedir", { variant: "primary", icon: "send", busy: asking, attrs: `data-ses-ask${asking ? " disabled" : ""}` })}</div>
-      <p class="xs muted ses-note">${project ? `Cada receta suma la memoria de ${esc(project)} y le pide que te conteste a vos. ` : ""}Se lee de los transcripts de Claude Code y del buzón del asistente. Mandar un pedido no gasta del asistente; procesar la respuesta, sí.</p></div></div>`;
-    host.dataset.name = cur.name;
-    host.dataset.tab = tab;
+    place(`<div class="ses-panel" role="tabpanel" id="sespanel" aria-labelledby="sestab-conversacion" data-tab="conversacion"><ol class="sthread" id="ses-msgs" aria-label="Mensajes con ${esc(s.name)}">${msgs}</ol>${sesFootHtml(s, thread, closed)}</div>`);
   } else {
     $("#ses-head", host).innerHTML = head;
-    list.innerHTML = msgs + wait + none;
+    bindTabs(); restoreFocus();
+    list.innerHTML = msgs;
   }
-  bindTabs();
-  restoreFocus();
-  sesLoadRecipes(cur.name);
+  if (!closed) sesLoadRecipes(s.name);
+  sesLoadAux(s.name);
   const ol = $("#ses-msgs", host);
-  if (keep && !keep.near) ol.scrollTop = keep.top; else ol.scrollTop = ol.scrollHeight;
+  if (ol) { if (keep && !keep.near) ol.scrollTop = keep.top; else ol.scrollTop = ol.scrollHeight; }
 }
-/** Chips de proyecto del popover "Abrir": los de los hilos y los del registro de sesiones. */
+// ----- columna de resumen -----
+const spendRowOf = (name) => (spend.data && (spend.data.bySession || []).find((x) => H.sessionKey(x.name) === H.sessionKey(name))) || null;
+const sesIsToday = (iso) => { const d = new Date(iso); return !Number.isNaN(d.getTime()) && T.localDateKey(d) === T.localDateKey(); };
+function sesSummaryHtml(s) {
+  const thread = sesThreadOf(s), me = sesMe();
+  const project = s.project || thread.projects[0] || "";
+  const ch = S.ses.changes.name === s.name && S.ses.changes.data && S.ses.changes.data.repo ? S.ses.changes.data : null;
+  const ci = ch && ch.ci && ch.ci.status === "ok" ? ch.ci.runs.map((r) => ({ at: r.at, result: r.result, title: r.title || r.workflow })) : [];
+  const tl = SES.dayTimeline({ session: s, msgs: thread.msgs.filter((m) => !m.pending), commits: ch ? ch.commits : [], ci, me, isToday: sesIsToday });
+  const hoy = tl.length
+    ? `<ol class="stl">${tl.map((e) => `<li><span class="mono xs muted">${esc(clockHM(e.at))}</span><span class="d" data-tone="${e.tone}" aria-hidden="true"></span><span>${esc(e.text)}</span></li>`).join("")}</ol>`
+    : `<p class="sm muted">Todavía no hizo nada hoy. Acá aparecen sus respuestas, commits y corridas de CI.</p>`;
+  const set = S.settings || {};
+  const modelV = s.model ? MODEL_NAME[s.model] || s.model : `Según Ajustes (${MODEL_NAME[modelFor(set, "session")] || modelFor(set, "session")})`;
+  const effV = s.effort ? ((EFFORTS.find((x) => x.value === s.effort) || {}).label || s.effort) : `Según Ajustes (${(EFFORTS.find((x) => x.value === (set.sessionEffort || "medium")) || EFFORTS[1]).label})`;
+  const by = s.openedBy === "usuario" ? "Vos" : s.openedBy === "asistente" ? "El asistente" : "Desde su terminal";
+  const opened = s.openedAt ? `${by}, ${relTime(s.openedAt)}` : by;
+  const row = spendRowOf(s.name);
+  const today = row && row.today ? row.today.effective : 0;
+  const subs = row && row.subagents && row.subagents.today ? row.subagents.today.effective : 0;
+  const cv = SES.contextView(row ? row.contextTokens : null);
+  const ctx = cv.pct === null
+    ? `<p class="sm muted">Sin dato de contexto todavía.</p>`
+    : `<div class="ctx"><div class="ctx-top"><span class="sm">Contexto</span><span class="mono sm">${cv.pct} %</span></div><div class="ctx-bar" data-tone="${cv.tone}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${cv.pct}" aria-label="Contexto usado"><i style="width:${cv.pct}%"></i></div>${cv.warn ? `<p class="xs ctx-warn">${esc(cv.text)}</p>` : ""}</div>`;
+  const nNotes = NOTES && S.notes && project ? NOTES.notesForPanel(S.notes).open.filter((n) => n.project === project).length : 0;
+  const nFiles = S.ses.vcount && S.ses.vcount.name === s.name ? S.ses.vcount.n : 0;
+  const nCommits = ch ? ch.commits.length : (s.git && Number(s.git.commitsToday)) || 0;
+  const links = project ? `<div class="blk"><h3 class="eyebrow">De ${esc(project)}</h3>
+    <a class="lnk" href="#/notas" data-ses-notes="${esc(project)}"><span>${nNotes} ${nNotes === 1 ? "nota abierta" : "notas abiertas"}</span>${icon("arrowRight", 16)}</a>
+    <a class="lnk" href="#/vista" data-ses-vista><span>${nFiles} ${nFiles === 1 ? "archivo para ver" : "archivos para ver"}</span>${icon("arrowRight", 16)}</a>
+    ${feedOn() ? `<a class="lnk" href="#/feed"><span>${nCommits} ${nCommits === 1 ? "commit hoy" : "commits hoy"} en el feed</span>${icon("arrowRight", 16)}</a>` : ""}</div>` : "";
+  return `<div class="blk"><h3 class="eyebrow">Hoy</h3>${hoy}</div>
+    <div class="blk"><h3 class="eyebrow">Cómo trabaja</h3><dl class="kv"><dt>Modelo</dt><dd>${esc(modelV)}</dd><dt>Esfuerzo</dt><dd>${esc(effV)}</dd><dt>La abrió</dt><dd>${esc(opened)}</dd><dt>Tokens de hoy</dt><dd class="mono">${today ? H.formatTokens(today) : "Sin dato"}</dd><dt>De subagentes</dt><dd class="mono">${subs ? H.formatTokens(subs) : "Ninguno"}</dd></dl>${ctx}</div>
+    ${links}${sesLiveHtml() ? `<div class="blk">${sesLiveHtml()}</div>` : ""}`;
+}
+function paintSesSide() {
+  const side = $("#ses-side"), tabEl = $("#ses-sum-tab");
+  const s = sesCurrent(sesList());
+  if (!s) { if (side) side.innerHTML = ""; return; }
+  const html = sesSummaryHtml(s);
+  if (side) side.innerHTML = `<div class="sc">${html}</div>`;
+  if (tabEl) tabEl.innerHTML = html;
+  sesLoadAux(s.name);
+}
+/** Lo que el resumen y los contadores necesitan de la sesión elegida: cambios (git y CI) y archivos de Vista. */
+async function sesLoadVcount(name) {
+  const c = S.ses.vcount;
+  if (c && c.name === name && Date.now() - c.at < 60000) return;
+  S.ses.vcount = { name, n: c && c.name === name ? c.n : 0, at: Date.now() };
+  try {
+    const d = await api("GET", `/api/vista?session=${encodeURIComponent(name)}`);
+    S.ses.vcount = { name, n: Number(d.count) || 0, at: Date.now() };
+  } catch { /* sin dato: queda en 0 */ }
+  if (S.route === "sesiones" && $("#ses-body")) { paintSesSide(); sesPaintTabs(); }
+}
+function sesLoadAux(name) {
+  if (Date.now() - spend.at > 60000) { spend.at = Date.now(); loadSpend().then(() => { if (S.route === "sesiones" && $("#ses-body")) { paintSesList(); paintSesSide(); } }); }
+  sesLoadVcount(name);
+  sesLoadChanges(name);
+}
+/** Proyectos conocidos para el diálogo de nueva sesión: los de los hilos y los del registro. */
 function openProjects() {
   const fromThreads = sesThreads().map((t) => t.project).filter((p) => p && p !== "Otros");
   const fromReg = (S.sessions || []).map((s) => s.project).filter(Boolean);
   return [...new Set([...fromThreads, ...fromReg])];
 }
-function paintOpenChips() {
-  const host = $("#op-chips");
-  if (!host) return;
-  host.innerHTML = openProjects().map((p) => `<button type="button" class="chip-btn" data-op-proj="${esc(p)}" aria-pressed="${p === S.ses.openProject}">${esc(p)}</button>`).join("");
-}
-function paintOpenPop() {
-  const host = $("#ses-pop");
-  if (!host) return;
-  if (!S.ses.open) { host.innerHTML = ""; return; }
-  host.innerHTML = `<div class="lg-glass open-pop" data-level="3" role="dialog" aria-labelledby="op-t">
-    <p class="strong" id="op-t">Abrir una sesión de Claude Code</p>
-    <p class="xs muted">Se abre en Windows Terminal, en la carpeta del proyecto, con tu pedido como primer mensaje. Le pido que me conteste a mí.</p>
-    <div class="field"><label for="op-proj">Proyecto</label><div class="ses-chips wrap" id="op-chips" role="group" aria-label="Proyectos conocidos"></div><input id="op-proj" class="ses-in" type="text" autocomplete="off" placeholder="O escribí el nombre de la carpeta" value="${esc(S.ses.openProject)}"></div>
-    <div class="field"><label for="op-ta">Qué tiene que hacer</label><textarea id="op-ta" class="ses-ta" placeholder="Por ejemplo: revisá el PR 214 y decime si se puede mergear">${esc(S.ses.openText)}</textarea></div>
-    <div class="actions ses-pop-actions">${btn("Cancelar", { variant: "ghost", size: "sm", attrs: "data-op-cancel" })}${btn("Abrir sesión", { variant: "primary", size: "sm", icon: "external", attrs: "data-op-go" })}</div></div>`;
-  paintOpenChips();
-}
-function toggleOpenPop(on) {
-  S.ses.open = on;
-  paintOpenPop();
-  const b = $("[data-ses-open]");
-  if (b) b.setAttribute("aria-expanded", String(on));
-  if (on) setTimeout(() => { const f = $(S.ses.openProject ? "#op-ta" : "#op-proj"); if (f) f.focus(); }, 30);
-  else if (b) b.focus();
-}
-async function sesOpenGo(button) {
-  const project = S.ses.openProject.trim(), text = S.ses.openText.trim();
-  if (!project || !text) { toast(!project ? "Elegí o escribí el proyecto." : "Escribí qué tiene que hacer.", "danger"); return; }
-  button.disabled = true;
-  try {
-    const r = await api("POST", "/api/sessions/open", { project, text });
-    S.ses.openText = ""; S.ses.open = false;
-    toast(r.summary || `Sesión abierta en ${project}: aparece acá cuando conteste`, "success");
-    paintOpenPop();
-    const b = $("[data-ses-open]");
-    if (b) { b.setAttribute("aria-expanded", "false"); b.focus(); }
-    await loadSessions();
-    if (r.session && r.session.name) S.ses.sel = r.session.name;
-    paintSes(true);
-  } catch (err) { button.disabled = false; toast(err.message, "danger"); }
+/** Nueva sesión (diálogo modal): proyecto, qué tiene que hacer, modelo y esfuerzo (los de Ajustes por defecto). */
+function openNewSessionDialog() {
+  const set = S.settings || {};
+  const defModel = modelFor(set, "session"), defEffort = set.sessionEffort || "medium";
+  const st = { project: S.ses.newProject || "", model: defModel, effort: defEffort };
+  const models = ["sonnet", "opus"];
+  if (!models.includes(defModel)) models.unshift(defModel);
+  const projects = openProjects();
+  const dirOf = (p) => {
+    const reg = (S.sessions || []).find((x) => x.cwd && String(x.project || "").toLowerCase() === String(p).toLowerCase());
+    return reg ? reg.cwd : "";
+  };
+  const d = openDialog({
+    title: "Nueva sesión", icon: "agents",
+    description: "Se abre en Windows Terminal, en la carpeta del proyecto, con tu pedido como primer mensaje. Le pido que me conteste a mí.",
+    body: `<div class="lg-field"><span class="lg-field-label" id="ns-pl">Proyecto</span><div class="ses-chips wrap" id="ns-chips" role="group" aria-labelledby="ns-pl"></div><input id="ns-proj" class="lg-input" type="text" autocomplete="off" placeholder="O escribí el nombre de la carpeta" value="${esc(st.project)}"><p class="xs muted mono ns-dir" id="ns-dir"></p></div>
+      <div class="lg-field"><label class="lg-field-label" for="ns-text">Qué tiene que hacer</label><textarea id="ns-text" class="lg-input lg-textarea" rows="4" required placeholder="Por ejemplo: revisá el PR 214 y decime si se puede mergear"></textarea></div>
+      <div class="ns-row"><div class="lg-field"><span class="lg-field-label" id="ns-ml">Modelo</span>${segmented("ns-model", models.map((m) => ({ value: m, label: MODEL_NAME[m] || m })), st.model, "Modelo")}</div>
+      <div class="lg-field"><span class="lg-field-label" id="ns-el">Esfuerzo</span>${segmented("ns-effort", EFFORTS, st.effort, "Esfuerzo")}</div></div>`,
+    actions: `<span class="tagc" data-t="claude">Usa Claude</span><span class="grow"></span>${btn("Cancelar", { variant: "ghost", attrs: "data-close" })}${btn("Abrir sesión", { variant: "primary", icon: "external", attrs: "data-save" })}`,
+  });
+  const paintChips = () => {
+    $("#ns-chips", d.el).innerHTML = projects.map((p) => `<button type="button" class="chip-btn" data-ns-proj="${esc(p)}" aria-pressed="${p === st.project}">${esc(p)}</button>`).join("");
+    const dir = st.project ? dirOf(st.project) : "";
+    $("#ns-dir", d.el).textContent = !st.project ? "Elegí un proyecto o escribí la carpeta." : dir ? dir : `Busco la carpeta "${st.project}" dentro de las carpetas del perfil.`;
+  };
+  paintChips();
+  $("[data-close]", d.el).addEventListener("click", d.close);
+  d.el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ns-proj]");
+    if (!b) return;
+    st.project = b.dataset.nsProj; $("#ns-proj", d.el).value = st.project; paintChips(); $("#ns-text", d.el).focus();
+  });
+  $("#ns-proj", d.el).addEventListener("input", (e) => { st.project = e.target.value; paintChips(); });
+  bindSegmented(d.el, "ns-model", (v) => { st.model = v; });
+  bindSegmented(d.el, "ns-effort", (v) => { st.effort = v; });
+  requestAnimationFrame(() => placeThumbs(d.el));
+  $("#ns-text", d.el).addEventListener("keydown", (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); go(); } });
+  const save = $("[data-save]", d.el);
+  async function go() {
+    const project = st.project.trim(), text = $("#ns-text", d.el).value.trim();
+    if (!project) { toast("Elegí o escribí el proyecto.", "danger"); $("#ns-proj", d.el).focus(); return; }
+    if (!text) { toast("Escribí qué tiene que hacer.", "danger"); $("#ns-text", d.el).focus(); return; }
+    save.disabled = true;
+    try {
+      const r = await api("POST", "/api/sessions/open", { project, text, openedBy: "usuario", model: st.model, effort: st.effort });
+      d.close();
+      S.ses.newProject = project;
+      toast(r.summary || `Sesión abierta en ${project}: aparece acá cuando conteste`, "success");
+      await loadSessions();
+      if (r.session && r.session.name) {
+        S.ses.sel = r.session.name;
+        // El registro anota la apertura un instante después: mientras tanto queda como Trabajando con su pedido.
+        S.ses.pending[r.session.name] = { at: new Date().toISOString(), text };
+      }
+      S.ses.view = "open"; S.ses.q = "";
+      const q = $("#ses-q"); if (q) q.value = "";
+      paintSes(true);
+    } catch (err) { save.disabled = false; toast(err.message, "danger"); }
+  }
+  save.addEventListener("click", go);
+  const first = $("[data-ns-proj]", d.el) || $("#ns-proj", d.el);
+  if (first) first.focus();
 }
 /**
  * "Pedir": POST /api/sessions/:name/ask deja "Pedile a <sesión>: ..." en el chat del asistente
@@ -3227,14 +3446,28 @@ async function openRecipeDialog(name, recipeId = null) {
   const first = $("[data-hole]", d.el) || $("[data-rec]", d.el);
   if (first) first.focus();
 }
+/** Contestarle a una sesión que te hizo una pregunta: va a Conversación y deja el campo listo. */
+function sesReply() {
+  if (sesTab() !== "conversacion") sesSelectTab("conversacion", false);
+  const f = $("#ses-ask");
+  if (f && !f.disabled) { f.focus(); f.scrollIntoView({ block: "nearest" }); }
+}
 function sesClick(e) {
+  const tb = e.target.closest("[data-sestab]");
+  if (tb) return sesSelectTab(tb.dataset.sestab, false);
   const sel = e.target.closest("[data-ses-sel]");
   if (sel) { S.ses.sel = sel.dataset.sesSel; paintSes(true); return; }
-  const pr = e.target.closest("[data-ses-proj]");
-  if (pr) { S.ses.project = pr.dataset.sesProj; paintSesList(); return; }
+  if (e.target.closest("[data-ses-new]")) return openNewSessionDialog();
   if (e.target.closest("[data-ses-ask]")) return sesAsk();
   const cl = e.target.closest("[data-ses-close]");
   if (cl) return sesToggleClosed(cl.dataset.sesClose, cl.dataset.closed === "true");
+  const fc = e.target.closest("[data-ses-focus]");
+  if (fc) return sesFocus(fc.dataset.sesFocus, fc);
+  const rm = e.target.closest("[data-ses-remind]");
+  if (rm) return sesRemind(rm.dataset.sesRemind, rm);
+  if (e.target.closest("[data-ses-reply]")) return sesReply();
+  const nt = e.target.closest("[data-ses-notes]");
+  if (nt) { S.nt.project = nt.dataset.sesNotes; S.nt.view = "open"; return; }
   const rc = e.target.closest("[data-ses-recipe]");
   if (rc) return openRecipeDialog(rc.dataset.sesRecipe);
   const mm = e.target.closest("[data-ses-memory]");
@@ -3244,16 +3477,37 @@ function sesClick(e) {
   const md = e.target.closest("[data-mem-del]");
   if (md) return sesMemDel(Number(md.dataset.memDel));
   if (e.target.closest("[data-mem-add]")) return sesMemAdd();
-  if (e.target.closest("[data-ses-open]")) return toggleOpenPop(!S.ses.open);
-  if (e.target.closest("[data-op-cancel]")) return toggleOpenPop(false);
-  const op = e.target.closest("[data-op-proj]");
-  if (op) { S.ses.openProject = op.dataset.opProj; const inp = $("#op-proj"); if (inp) inp.value = S.ses.openProject; paintOpenChips(); $("#op-ta").focus(); return; }
-  const go = e.target.closest("[data-op-go]");
-  if (go) return sesOpenGo(go);
+}
+/** Teclado: flechas en la lista y en las pestañas, Ctrl+1..4 salta de pestaña, Ctrl+Enter pide. */
+function sesKey(e) {
+  const t = e.target;
+  if (t.id === "ses-ask" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sesAsk(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[1-4]$/.test(e.key)) {
+    const tabs = SES.sesTabsFor(window.innerWidth, "");
+    const v = tabs[Number(e.key) - 1];
+    if (v) { e.preventDefault(); sesSelectTab(v.value, true); }
+    return;
+  }
+  if (t.closest && t.closest("#ses-rows") && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    const rows = [...document.querySelectorAll("#ses-rows [data-ses-sel]")];
+    const i = rows.indexOf(t.closest("[data-ses-sel]"));
+    if (i < 0) return;
+    const n = rows[e.key === "ArrowDown" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
+    e.preventDefault();
+    if (n) n.focus();
+    return;
+  }
+  if (t.getAttribute && t.getAttribute("role") === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+    const tabs = [...document.querySelectorAll(".stabs [role=tab]")].map((b) => b.dataset.sestab);
+    const i = Math.max(0, tabs.indexOf(t.dataset.sestab));
+    const to = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    e.preventDefault();
+    sesSelectTab(to, true);
+  }
 }
 /** Refresco (SSE "sessions" o el reloj): recarga y repinta sin tirar la búsqueda ni el borrador. */
 async function refreshSesiones() {
-  await Promise.all([loadAgents(), loadSessions()]);
+  await Promise.all([loadAgents(), loadSessions(), loadQueue()]);
   if (S.route === "sesiones" && $("#ses-body")) paintSes(false);
 }
 

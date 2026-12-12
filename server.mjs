@@ -14,7 +14,8 @@ import { LiveChat, wakeAllowed, countWake, assistantName, liveDecision, applyWak
 import { extractSuggestions } from "./public/suggest.js";
 import { stripActionBlocks } from "./public/md.js";
 import { assistantStatus, dueJobs, closingDecision, applyClosingAnswer, liveBlockReason, JOBS, applyWorkToday, applyPersonalMode, weeklyDue, WEEKLY_WEEKDAY, workFlowOn, workdayKey, isOnWorkday } from "./lib/schedule.mjs";
-import { modelFor, effectiveModel } from "./lib/models.mjs";
+import { modelFor, effectiveModel, DEFAULT_SESSION_EFFORT } from "./lib/models.mjs";
+import { parseOpenRequest, resolveSessionDir } from "./lib/opensession.mjs";
 import { localDateKey, localTime, zonedParts, addDays } from "./lib/time.mjs";
 import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs";
 import { TranscriptScanner } from "./lib/transcripts.mjs";
@@ -29,7 +30,7 @@ import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onS
 import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay } from "./lib/queue.mjs";
 import os from "node:os";
 import { readLocalImage, localImageRoots } from "./lib/localimage.mjs";
-import { EMPTY_SESSIONS, applySessionEvent, listSessions } from "./lib/sessions.mjs";
+import { EMPTY_SESSIONS, applySessionEvent, listSessions, uniqueSessionName } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
 import { applyPlan, applyInbox, validateAction, touchesData } from "./lib/actions.mjs";
@@ -106,6 +107,7 @@ const STATIC = {
   "/deckread.js": ["deckread.js", "text/javascript; charset=utf-8"],
   "/vista.js": ["vista.js", "text/javascript; charset=utf-8"],
   "/providers-ui.js": ["providers-ui.js", "text/javascript; charset=utf-8"],
+  "/sesiones-ui.js": ["sesiones-ui.js", "text/javascript; charset=utf-8"],
   "/guia-ia.js": ["guia-ia.js", "text/javascript; charset=utf-8"],
   "/feed.js": ["feed.js", "text/javascript; charset=utf-8"],
   "/feed.css": ["feed.css", "text/css; charset=utf-8"],
@@ -1419,8 +1421,12 @@ function recordSessions(events) {
   return run;
 }
 // session.open (del chat o de POST /api/sessions/open) que salió bien: evento "open".
+// Modelo y esfuerzo con los que POST /api/sessions/open abrió una sesión, por clave de nombre: el evento open los guarda.
+const openMeta = new Map();
 onSessionOpened(({ name, dir, project, by }) => {
-  recordSessions([{ type: "open", name, cwd: dir, project, openedBy: by === "user" ? "usuario" : "asistente", at: new Date().toISOString() }]).catch((e) => console.error("sesiones:", e));
+  const meta = openMeta.get(sessionKey(name)) || {};
+  openMeta.delete(sessionKey(name));
+  recordSessions([{ type: "open", name, cwd: dir, project, openedBy: by === "user" ? "usuario" : "asistente", model: meta.model, effort: meta.effort, at: new Date().toISOString() }]).catch((e) => console.error("sesiones:", e));
 });
 /**
  * Cierra una sesión del registro: evento "close" (by "usuario" con el botón, "auto" desde livenessTick) y
@@ -2378,18 +2384,34 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { sessions, gh: { status: gh.status, checkedAt: gh.checkedAt } });
     }
     if (m === "POST" && pathname === "/api/sessions/open") {
-      const { project, text } = await readBody(req);
-      if (!String(project || "").trim() || !String(text || "").trim()) return json(res, 400, { error: "Faltan project y text." });
+      const pr = parseOpenRequest(await readBody(req));
+      if (!pr.ok) return json(res, 400, { error: pr.error });
       const st = await getState();
       const convId = st.activeConv && (await getConversation(st.activeConv)) ? st.activeConv : null;
-      const r = await applyAction({ type: "session.open", project: String(project).trim(), prompt: String(text) }, { by: "user", convId });
-      if (!r.ok) return json(res, 400, { error: r.error });
+      // Nombre propio: el de la carpeta, con -2, -3 si ya hay una sesión (abierta o cerrada) con ese nombre.
+      let name;
+      try {
+        const reg = (await readJson("sessions.json")) || EMPTY_SESSIONS;
+        name = uniqueSessionName(path.win32.basename(resolveSessionDir({ project: pr.project })), Object.values(reg.sessions || {}).map((x) => x.name));
+      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+      const set = await getSettings();
+      openMeta.set(sessionKey(name), { model: pr.model || modelFor(set, "session"), effort: pr.effort || set.sessionEffort || DEFAULT_SESSION_EFFORT });
+      const action = { type: "session.open", project: pr.project, prompt: pr.text, name, ...(pr.model ? { model: pr.model } : {}), ...(pr.effort ? { effort: pr.effort } : {}) };
+      const r = await applyAction(action, { by: "user", convId });
+      if (!r.ok) { openMeta.delete(sessionKey(name)); return json(res, 400, { error: r.error }); }
       return json(res, 200, { ok: true, summary: r.summary, session: r.session || null });
     }
     // Solo server de test: corre el tick de liveness una vez. Body opcional { graceMs }.
     if (m === "POST" && pathname === "/api/sessions/liveness-check" && isTestServer()) {
       const b = await readBody(req);
       return json(res, 200, await livenessTick({ graceMs: Number.isFinite(Number(b.graceMs)) && b.graceMs != null ? Number(b.graceMs) : undefined }));
+    }
+    // Traer su terminal a la ventana de una sesión por su nombre (la pantalla Sesiones; la cola lo hace por ítem).
+    const sfm = /^\/api\/sessions\/([^/]+)\/focus$/.exec(pathname);
+    if (sfm && m === "POST") {
+      const name = decodeParam(sfm[1]).trim();
+      if (!name || name.length > 100) return json(res, 400, { error: "Nombre de sesión inválido." });
+      return json(res, 200, await focusTerminal(name));
     }
     // Cerrar o reabrir a mano. Cerrar descarta los ítems abiertos de esa sesión (por el camino serializado de
     // la cola); reabrir no devuelve nada: lo que llegue después vuelve a aparecer solo.
