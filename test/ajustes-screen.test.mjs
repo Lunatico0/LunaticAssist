@@ -67,12 +67,12 @@ test("estados del resto: Proveedores, Modelos, Uso, Gasto, GitHub, Acerca de; Av
 test("topes de cada selector: respetan mínimo y máximo y avanzan de a su paso", () => {
   assert.deepEqual(Object.keys(STEPPERS).sort(), ["briefs", "daily", "prep", "reads", "wake", "warn"]);
   const lim = (id) => [STEPPERS[id].min, STEPPERS[id].max, STEPPERS[id].step];
-  assert.deepEqual(lim("prep"), [5, 60, 5]);
-  assert.deepEqual(lim("warn"), [50, 95, 5]);
-  assert.deepEqual(lim("daily"), [5, 40, 1]);
-  assert.deepEqual(lim("wake"), [0, 20, 1]);
-  assert.deepEqual(lim("reads"), [0, 12, 1]);
-  assert.deepEqual(lim("briefs"), [0, 10, 1]);
+  assert.deepEqual(lim("prep"), [5, 240, 5]);
+  assert.deepEqual(lim("warn"), [50, 100, 5]);
+  assert.deepEqual(lim("daily"), [5, 100, 1]);
+  assert.deepEqual(lim("wake"), [0, 100, 1]);
+  assert.deepEqual(lim("reads"), [0, 50, 1]);
+  assert.deepEqual(lim("briefs"), [0, 20, 1]);
   assert.equal(STEPPERS.prep.key, "prepLeadMinutes");
   assert.equal(STEPPERS.warn.key, "usageAlertPct");
   assert.equal(STEPPERS.daily.key, "dailyUsagePct");
@@ -87,9 +87,12 @@ test("topes de cada selector: respetan mínimo y máximo y avanzan de a su paso"
   assert.equal(stepValue("prep", 15, 1), 20);
   assert.equal(stepValue("warn", 80, -1), 75);
   assert.equal(stepValue("wake", 0, -1), 0);
-  // Un valor guardado fuera del tope (por ejemplo 120 min) se acota al tocar, nunca se sale del rango.
-  assert.equal(stepValue("prep", 120, -1), 60);
-  assert.equal(stepValue("wake", 75, 1), 20);
+  // Los valores reales guardados (120 min, 20 lecturas, 75 despertares) entran en el rango; uno fuera del tope se acota al tocar.
+  assert.equal(stepValue("prep", 120, -1), 115);
+  assert.equal(stepValue("prep", 300, -1), 240);
+  assert.equal(stepValue("reads", 20, 1), 21);
+  assert.equal(stepValue("wake", 75, 1), 76);
+  assert.ok(STEPPERS.prep.max >= 120 && STEPPERS.reads.max >= 20 && STEPPERS.wake.max >= 75);
 });
 
 test("'Volver a lo recomendado': todos los modelos en RECOMMENDED_MODELS y esfuerzo medio", () => {

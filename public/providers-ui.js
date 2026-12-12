@@ -183,12 +183,12 @@ export function searchAjustes(q, max = 12) {
 
 /** Topes de cada selector − valor +: clave que guarda, mínimo, máximo y paso. */
 export const STEPPERS = {
-  prep: { key: "prepLeadMinutes", min: 5, max: 60, step: 5 },
-  warn: { key: "usageAlertPct", min: 50, max: 95, step: 5 },
-  daily: { key: "dailyUsagePct", min: 5, max: 40, step: 1 },
-  wake: { key: "autoWakeDailyMax", min: 0, max: 20, step: 1 },
-  reads: { key: "fullReadDailyMax", min: 0, max: 12, step: 1 },
-  briefs: { key: "briefDailyMax", min: 0, max: 10, step: 1 },
+  prep: { key: "prepLeadMinutes", min: 5, max: 240, step: 5 },
+  warn: { key: "usageAlertPct", min: 50, max: 100, step: 5 },
+  daily: { key: "dailyUsagePct", min: 5, max: 100, step: 1 },
+  wake: { key: "autoWakeDailyMax", min: 0, max: 100, step: 1 },
+  reads: { key: "fullReadDailyMax", min: 0, max: 50, step: 1 },
+  briefs: { key: "briefDailyMax", min: 0, max: 20, step: 1 },
 };
 /** El valor que sigue al tocar − (dir -1) o + (dir 1): un paso, siempre dentro de mínimo y máximo. */
 export function stepValue(id, current, dir) {
