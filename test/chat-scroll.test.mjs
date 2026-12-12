@@ -45,3 +45,52 @@ test("el umbral de cerca del fondo es 160 px y lo usan el redibujo y el streamin
   assert.ok(!/scrollHeight - msgs\.scrollTop - msgs\.clientHeight < 160/.test(src), "el streaming usa isNearBottom, no su propia cuenta");
   assert.match(src, /if \(isNearBottom\(msgs\)\) msgs\.scrollTop = msgs\.scrollHeight/);
 });
+
+// anchorChatBottom: el cuadro y la bandeja crecen abajo y no tapan lo último que veías.
+function loadAnchor() {
+  const start = src.indexOf("function anchorChatBottom(");
+  assert.ok(start >= 0, "public/app.js tiene anchorChatBottom");
+  const close = /\r?\n}\r?\n/g;
+  close.lastIndex = start;
+  const m = close.exec(src);
+  assert.ok(m, "anchorChatBottom tiene su llave de cierre");
+  const body = src.slice(start, m.index + m[0].length);
+  return new Function("ResizeObserver", "isNearBottom", `let chatAnchor = null; ${body}; return anchorChatBottom;`);
+}
+function fakeMsgs({ scrollHeight, clientHeight, scrollTop }) {
+  const listeners = {};
+  return { scrollHeight, clientHeight, scrollTop, addEventListener(t, f) { listeners[t] = f; }, fire(t) { listeners[t] && listeners[t](); } };
+}
+function setup(m) {
+  let cb = null;
+  class RO { constructor(f) { cb = f; } observe() {} disconnect() {} }
+  const near = (e) => e.scrollHeight - e.scrollTop - e.clientHeight < 160;
+  loadAnchor()(RO, near)(m);
+  return { resize(h) { m.clientHeight = h; cb(); } };
+}
+
+test("anchorChatBottom: al fondo, achicar 120 px deja el scroll al fondo", () => {
+  const m = fakeMsgs({ scrollHeight: 2000, clientHeight: 600, scrollTop: 1400 });
+  const t = setup(m);
+  t.resize(480);
+  assert.equal(m.scrollTop, 2000);
+});
+
+test("anchorChatBottom: leyendo más arriba, achicar 120 px suma 120 al scroll y agrandar resta", () => {
+  const m = fakeMsgs({ scrollHeight: 4000, clientHeight: 600, scrollTop: 1000 });
+  const t = setup(m);
+  t.resize(480);
+  assert.equal(m.scrollTop, 1120);
+  t.resize(600);
+  assert.equal(m.scrollTop, 1000);
+});
+
+test("anchorChatBottom: si el alto no cambia no toca el scroll; al subir a leer deja de seguir el fondo", () => {
+  const m = fakeMsgs({ scrollHeight: 4000, clientHeight: 600, scrollTop: 3400 });
+  const t = setup(m);
+  t.resize(600);
+  assert.equal(m.scrollTop, 3400);
+  m.scrollTop = 500; m.fire("scroll");
+  t.resize(500);
+  assert.equal(m.scrollTop, 600);
+});

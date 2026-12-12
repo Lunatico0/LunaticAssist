@@ -1,6 +1,8 @@
 // UI del asistente en JS vanilla sobre Lunatic Glass. Sin build: módulos ES.
 import { icon } from "/icons.js";
-import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures, imageFigure, stripImageTags, installImageZoom } from "/md.js";
+import { renderMarkdown, stripActionBlocks, codeBlocks, quoteBlocks, quoteClipboard, localImagePaths, imageFigures, imageFigure, stripImageTags, localFilePaths } from "/md.js";
+import { installViewer } from "/visor.js";
+import { attachmentCapability, attachmentDisplayName } from "/lib/attachcap.mjs";
 import { ghostFor, tabComplete, createDrafts } from "/suggest.js";
 import * as T from "/lib/time.mjs";
 import { computePrep, describePrep } from "/lib/prep.mjs";
@@ -39,7 +41,7 @@ const S = {
   // Pantalla Notas: vista, proyecto, búsqueda, orden y nota elegida; detOpen: el detalle abierto sobre la lista (pantalla angosta); pending/timer: texto que espera su autoguardado.
   nt: { view: "open", project: null, q: "", order: "old", sel: null, detOpen: false, loading: false, pending: null, timer: null },
   hoy: { open: undefined, dayOpen: false, asked: new Set(), qFilter: "now", full: new Set(), noteFull: new Set(), planOpen: null, planItem: null, sesOpen: store.get("lunatic.hoy.sesOpen") === "1", issue: null }, // qFilter: Ahora o Después (fuera de horario); full: citas desplegadas; sesOpen: barra de sesiones abierta; issue: chip de problema abierto; asked: mensajes que ya abriste o copiaste y esperan el "¿Lo mandaste?"; open: tarjeta abierta de Te necesitan (undefined: la primera; null: ninguna)
-  chat: { convs: [], conv: null, streaming: false, att: [], fullResume: null }, // att: imágenes elegidas para el próximo mensaje (todavía sin subir)
+  chat: { convs: [], conv: null, streaming: false, att: [], fullResume: null, shelf: { open: false, filter: "all" } }, // att: adjuntos elegidos para el próximo mensaje; shelf: panel Archivos de la conversación
   ag: { project: "all", q: "", showAll: new Set() },
   // Sesiones: hilo elegido (nombre de la sesión), filtros, pedidos mandados con "Pedir" por sesión
   // ({ at, text }), borradores por sesión y el popover "Abrir".
@@ -1990,6 +1992,24 @@ function openPersonal({ id, date, startMin, title = "" }) {
 // ---------- autoscroll del chat ----------
 const NEAR_BOTTOM = 160; // px: si estás a menos de esto del fondo, el chat te sigue (redibujo y streaming)
 const isNearBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
+let chatAnchor = null; // ResizeObserver del chat abierto (se rehace en cada render)
+
+/** Ancla el borde de abajo de #msgs: si el pie crece o se achica, lo último que veías sigue a la vista. */
+function anchorChatBottom(msgs) {
+  if (chatAnchor) chatAnchor.disconnect();
+  let lastH = msgs.clientHeight;
+  let pinned = isNearBottom(msgs);
+  msgs.addEventListener("scroll", () => { pinned = isNearBottom(msgs); }, { passive: true });
+  chatAnchor = new ResizeObserver(() => {
+    const h = msgs.clientHeight;
+    const delta = lastH - h; // > 0: el área de mensajes se achicó
+    lastH = h;
+    if (!delta) return;
+    if (pinned) msgs.scrollTop = msgs.scrollHeight; // estabas al fondo: seguís al fondo
+    else msgs.scrollTop += delta;                    // estabas leyendo: la misma línea queda abajo
+  });
+  chatAnchor.observe(msgs);
+}
 let chatPrev = null; // cómo estaba el chat justo antes del último render(): {top, near, convId, count} o null
 /**
  * Qué hace un redibujo del chat con el scroll. Al fondo si se pidió (mandar, abrir o cambiar de
@@ -2048,15 +2068,18 @@ function paintChatChips() {
 }
 const FOLLOWUP_DRAFT = "Avisame si  no contesta en 2 h";
 /** Ayuda de debajo del cuadro: lo que cuesta mandar lo que hay escrito (ver H.composerHint). */
+const ATTACH_HINT = "Pegá capturas con Ctrl + V, arrastrá archivos acá o tocá el clip. Hasta 10 por mensaje y 25 MB cada uno.";
 function composerHintText(draft) {
   const meta = convMeta();
   const ratio = H.fiveHourRatio({ pct: usageView(S.usage, new Date()).five_hour.pct, usd: S.status && S.status.costToday && S.status.costToday.usdFiveHour });
-  return H.composerHint({
+  const base = H.composerHint({
     draft, tab: !S.chat.sugOff && !S.chat.streaming && currentSuggestions().length > 0,
     cold: Boolean(meta && meta.resumeMode === "liviana") && !S.chat.streaming,
     full: Boolean(S.chat.conv) && S.chat.fullResume === S.chat.conv.id,
     est: (S.status && S.status.resumeEstimate) || null, ratio,
   });
+  // Sin borrador ni adjuntos, la ayuda enseña a adjuntar (lo que cuesta mandar tiene prioridad cuando hay algo escrito).
+  return !draft.trim() && !S.chat.att.length && !S.chat.streaming && base.startsWith("Enter manda") ? ATTACH_HINT : base;
 }
 function paintHint() {
   const el = $("#ta-hint"), ta = $("#ta");
@@ -2135,18 +2158,23 @@ async function renderChat(host) {
       <p class="xs muted drawer-foot">Esc cierra. Ctrl+K abre la paleta, que también las busca.</p>
     </div>
     <div class="chead"><h2 class="chat-h"><button type="button" class="conv-switch" data-open-drawer aria-haspopup="dialog" aria-expanded="false" aria-controls="conv-drawer" title="Conversaciones">${icon("list", 18)}<span class="ttl ellipsis">${esc(conv.title)}</span>${icon("chevron-down", 14)}</button></h2>
-      <span class="grow"></span>${segmented("provider", PROVIDERS, prov, "Proveedor del chat", "sm")}${btn("Eliminar conversación", { variant: "ghost", size: "sm", icon: "trash", iconOnly: true, attrs: `data-del-conv="${esc(conv.id)}"` })}${btn("Nueva conversación", { variant: "ghost", size: "sm", icon: "plus", iconOnly: true, attrs: "data-new" })}</div>
+      <span class="grow"></span>${filesButtonHtml()}${segmented("provider", PROVIDERS, prov, "Proveedor del chat", "sm")}${btn("Eliminar conversación", { variant: "ghost", size: "sm", icon: "trash", iconOnly: true, attrs: `data-del-conv="${esc(conv.id)}"` })}${btn("Nueva conversación", { variant: "ghost", size: "sm", icon: "plus", iconOnly: true, attrs: "data-new" })}</div>
     <div class="live" id="live" role="status">${liveHtml()}</div>
+    <aside class="shelf" id="shelf" aria-label="Archivos de la conversación"${S.chat.shelf.open ? "" : " hidden"}>${shelfHtml()}</aside>
+    <div class="dropzone" aria-hidden="true"><div class="dz-box"><strong>Soltá para adjuntar</strong><span>Imágenes, PDF, Office, zip, texto y código. Hasta 10 por mensaje.</span></div></div>
     <div class="msgs-wrap"><div class="msgs" id="msgs" aria-live="polite" data-conv-id="${esc(conv.id)}" data-count="${conv.messages.length}">${conv.messages.length ? conv.messages.map(msgHtml).join("") : chatEmpty()}</div>
       <button type="button" class="jump-last" id="jump-last" aria-label="Ir a lo último" hidden>${icon("chevron-down", 16)}<span>Ir a lo último</span><span class="jump-count"></span></button></div>
-    <div class="att-tray" id="att-tray" role="list" aria-label="Adjuntos para mandar"${S.chat.att.length ? "" : " hidden"}>${trayHtml()}</div>
     <div class="chat-foot">
+      <div class="alt-warn" id="alt-warn" role="status"${altWarnShown(prov) ? "" : " hidden"}>${icon("alert", 16)}<span>El alternativo no ve los adjuntos: solo sabe cómo se llaman. Para que los lea o los vea, mandalo con Claude Code.</span></div>
+      <div class="att-tray" id="att-tray" role="list" aria-label="Adjuntos para mandar"${S.chat.att.length ? "" : " hidden"}>${trayHtml()}</div>
       <div class="chat-chips" role="group" aria-label="Pedidos rápidos">${chips}</div>
       <form class="composer" id="composer"><label class="sr-only" for="ta">Mensaje para el asistente</label>
-        <input type="file" id="att-input" accept="${ATT_TYPES.join(",")}" multiple hidden>
-        ${btn("Adjuntar imagen o PDF", { variant: "ghost", icon: "clip", iconOnly: true, attrs: `data-attach${S.chat.streaming ? " disabled" : ""}` })}
+        <input type="file" id="att-input" multiple hidden>
+        <input type="file" id="att-img-input" accept="image/*" multiple hidden>
+        <div class="clip-wrap">${btn("Adjuntar imagen o archivo", { variant: "ghost", icon: "clip", iconOnly: true, attrs: `data-attach aria-haspopup="menu" aria-expanded="false" aria-controls="clip-menu"${S.chat.streaming ? " disabled" : ""}` })}
+        <div class="lg-glass clip-menu" id="clip-menu" role="menu" aria-label="Qué adjuntar" hidden><button type="button" class="send-mi" role="menuitem" data-attach-pick="img">${icon("eye", 16)}<span>Elegir imagen</span></button><button type="button" class="send-mi" role="menuitem" data-attach-pick="file">${icon("clip", 16)}<span>Elegir archivo</span></button></div></div>
         <div class="ta-wrap"><div class="ghost" aria-hidden="true"><span class="ghost-typed"></span><span class="ghost-rest"></span></div>
-        <textarea id="ta" rows="1" aria-describedby="ta-hint" placeholder="${sugs.length ? "" : "Escribile al asistente"}" ${S.chat.streaming ? "disabled" : ""}></textarea></div>
+        <textarea id="ta" rows="1" aria-describedby="ta-hint" placeholder="${sugs.length ? "" : S.chat.att.length ? "Decile qué hacer con esto" : "Escribile al asistente"}" ${S.chat.streaming ? "disabled" : ""}></textarea></div>
         ${S.chat.streaming ? btn("Detener", { variant: "danger", icon: "stop", attrs: "data-stop" }) : `<button type="submit" class="lg-btn lg-btn-${H.emphasis(Boolean(draft.trim())).send}" data-icon-only="true" data-send aria-haspopup="menu" aria-expanded="false" aria-controls="send-menu" aria-label="Enviar" title="Enviar. Clic derecho, Shift+F10 o mantener apretado: Pensar más (Opus)">${icon("send")}</button>
         <div class="lg-glass send-menu" id="send-menu" role="menu" aria-label="Otras formas de enviar" hidden><button type="button" class="send-mi" role="menuitem" data-think aria-disabled="${thinkMoreDisabled(draft, S.chat.streaming)}" aria-label="Pensar más: manda este mensaje con Opus" title="Pensar más: manda este mensaje con Opus">${icon("sparkle", 16)}<span>Pensar más (Opus)</span></button></div>`}
       </form>
@@ -2154,7 +2182,7 @@ async function renderChat(host) {
     </div>`;
   requestAnimationFrame(() => placeThumbs(host));
   bindSegmented(host, "provider", async (v) => {
-    try { S.settings = await api("PUT", "/api/settings", { provider: v }); S.status.settings = S.settings; toast(v === "claude" ? "Proveedor: Claude Code" : "Proveedor: alternativo", "info"); }
+    try { S.settings = await api("PUT", "/api/settings", { provider: v }); S.status.settings = S.settings; paintAltWarn(); toast(v === "claude" ? "Proveedor: Claude Code" : "Proveedor: alternativo", "info"); }
     catch (err) { toast(err.message, "danger"); }
   });
   const msgs = $("#msgs", host);
@@ -2162,11 +2190,12 @@ async function renderChat(host) {
   S.chat.forceBottom = false; chatPrev = null;
   if (plan.bottom) { msgs.scrollTop = msgs.scrollHeight; setJump(false); }
   else { msgs.scrollTop = plan.top; S.chat.unseen = (S.chat.unseen || 0) + plan.added; setJump(true); }
+  anchorChatBottom(msgs);
   msgs.addEventListener("scroll", () => { if (!$("#jump-last").hidden && isNearBottom(msgs)) setJump(false); }, { passive: true });
   $("#jump-last", host).addEventListener("click", jumpToLast);
   bindSendMenu(host);
   const ta = $("#ta", host);
-  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(220, ta.scrollHeight) + "px"; };
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(220, Math.round(host.clientHeight * 0.3), ta.scrollHeight) + "px"; syncTrayCompact(); };
   ta.value = draft;
   if (ta.value) grow();
   const paintGhost = () => {
@@ -2205,7 +2234,10 @@ async function renderChat(host) {
     e.preventDefault();
     addAttachments(cd.files);
   });
-  $("#att-input", host).addEventListener("change", (e) => { addAttachments(e.target.files); e.target.value = ""; });
+  for (const id of ["#att-input", "#att-img-input"]) $(id, host).addEventListener("change", (e) => { addAttachments(e.target.files); e.target.value = ""; });
+  bindClipMenu(host);
+  paintShelf();
+  syncTrayCompact();
   if (!host.dataset.dnd) {
     // El host sobrevive a los redibujos del chat: los listeners de arrastre se ponen una sola vez.
     host.dataset.dnd = "1";
@@ -2219,7 +2251,9 @@ async function renderChat(host) {
       if (!S.chat.streaming) addAttachments(e.dataTransfer.files);
     });
   }
+  $("#shelf", host).addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); toggleShelf(false); } });
   host.onclick = (e) => {
+    if (e.target.closest("[data-files-toggle]")) return toggleShelf();
     if (e.target.closest("[data-open-drawer]")) return toggleDrawer(true);
     if (e.target.closest("[data-close-drawer]")) return toggleDrawer(false);
     return chatClick(e);
@@ -2233,52 +2267,251 @@ async function renderChat(host) {
   if (S.chat.pending) { const t = S.chat.pending; S.chat.pending = null; sendMsg(t); }
 }
 // ----- adjuntos en el chat -----
-// El server vuelve a validar todo (magic bytes, tamaño, cantidad): acá es para avisar rápido.
-const ATT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"];
-const ATT_MAX_BYTES = 10 * 1024 * 1024, ATT_MAX = 5;
+// Cualquier tipo de archivo. El server vuelve a validar todo (bytes, tamaño, cantidad): acá es para avisar rápido.
+const ATT_MAX_BYTES = 25 * 1024 * 1024, ATT_MAX = 10;
 const attUrl = (convId, name) => `/api/chat/${encodeURIComponent(convId)}/attachments/${encodeURIComponent(name)}`;
-function trayHtml() {
-  return S.chat.att.map((a, i) => {
-    const quitar = btn(`Quitar ${a.file.name || "adjunto"}`, { variant: "glass", size: "sm", icon: "x", iconOnly: true, attrs: `data-att-remove="${i}"` });
-    if (a.file.type === "application/pdf") return `<div class="att-file" role="listitem">${icon("clip")}<span class="att-file-name">${esc(a.file.name || "PDF")}</span>${quitar}</div>`;
-    return `<div role="listitem">${imageFigure(a.url, a.file.name || "Imagen", { alt: a.file.name || "Imagen", extra: quitar })}</div>`;
-  }).join("");
+let attSeq = 0;
+const fmtBytes = (n) => (typeof n !== "number" || !Number.isFinite(n) ? "" : n >= 1048576 ? `${(n / 1048576).toFixed(1).replace(".", ",")} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+const IMG_MIME = /^image\/(png|jpe?g|gif|webp)$/;
+const baseName = (p) => String(p || "").split(/[\\/]/).pop();
+const extBadge = (name) => { const n = String(name || ""); return (n.includes(".") ? n.split(".").pop() : "").slice(0, 4).toUpperCase() || "FILE"; };
+const whoLabel = (who) => (who === "user" ? "Vos" : "Asistente");
+const attIsImage = (a) => IMG_MIME.test(a.file ? a.file.type : a.mime || "");
+
+function trayItemHtml(a, i) {
+  const cap = attachmentCapability(a.name);
+  const quitar = `<button type="button" class="tx" data-att-remove="${i}" aria-label="Quitar ${esc(a.name)}" title="Quitar">${icon("x", 14)}</button>`;
+  const state = a.status === "uploading" ? `<span class="tstate" role="status">Subiendo…</span>`
+    : a.status === "error" ? `<span class="tstate err" role="alert" title="${esc(a.err || "")}">No se pudo subir · <button type="button" class="tlink" data-att-retry="${i}">Reintentar</button></span>` : "";
+  const tag = `<span class="tag" data-cap="${cap.cap}" title="${esc(cap.hint)}">${esc(cap.label)}</span>`;
+  if (attIsImage(a)) return `<div class="thumb" role="listitem" data-st="${a.status}"><a href="${esc(a.url)}" data-img-zoom title="Agrandar la imagen"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>${quitar}${tag}${state}</div>`;
+  return `<div class="tfile" role="listitem" data-st="${a.status}"><span class="fico">${esc(extBadge(a.name))}</span><div class="fmeta"><div class="fname" title="${esc(a.name)}">${esc(a.name)}</div><div class="fsub">${esc(fmtBytes(a.size))}${a.size ? " · " : ""}${tag}</div></div>${state}${quitar}</div>`;
 }
+function trayHtml() { return S.chat.att.map(trayItemHtml).join(""); }
 function paintTray() {
   const tray = $("#att-tray");
   if (!tray) return;
   tray.innerHTML = trayHtml();
   tray.hidden = !S.chat.att.length;
+  syncTrayCompact();
+  paintAltWarn();
+  paintPlaceholder();
+  paintHint();
+  paintShelf();
+}
+/** Bandeja compacta: con el cuadro de más de 3 líneas o el panel bajo, una sola fila; lo que no entra pasa a una ficha "+N" que abre Archivos en "Sin mandar". */
+function syncTrayCompact() {
+  const tray = $("#att-tray"), ta = $("#ta"), host = $("#chat-host");
+  if (!tray || !ta || !host) return;
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const compact = ta.scrollHeight > lh * 3 + 24 || host.clientHeight < 700;
+  tray.dataset.compact = compact ? "1" : "";
+  const old = tray.querySelector(".tmore");
+  if (old) old.remove();
+  for (const el of tray.querySelectorAll("[role=listitem]")) el.hidden = false;
+  if (!compact || tray.hidden) return;
+  const limit = tray.clientWidth - 72;
+  let hidden = 0;
+  for (const el of tray.querySelectorAll("[role=listitem]")) if (el.offsetLeft + el.offsetWidth > limit) { el.hidden = true; hidden++; }
+  if (hidden) tray.insertAdjacentHTML("beforeend", `<button type="button" class="tmore" data-files-pending aria-label="Ver los ${hidden} adjuntos que no entran">+${hidden}</button>`);
+}
+const altWarnShown = (prov = (S.settings && S.settings.provider) || "claude") => prov === "openai" && S.chat.att.length > 0;
+function paintAltWarn() { const el = $("#alt-warn"); if (el) el.hidden = !altWarnShown(); }
+function paintPlaceholder() {
+  const ta = $("#ta");
+  if (ta && !currentSuggestions().length) ta.placeholder = S.chat.att.length ? "Decile qué hacer con esto" : "Escribile al asistente";
 }
 function addAttachments(list) {
   const errs = [];
   for (const f of list) {
-    const label = f.name || "El adjunto";
-    if (!ATT_TYPES.includes(f.type)) { errs.push(`${label}: solo imágenes png, jpg, gif o webp, o PDF.`); continue; }
-    if (f.size > ATT_MAX_BYTES) { errs.push(`${label}: pasa los 10 MB.`); continue; }
+    const name = f.name || (/^image\//.test(f.type) ? "captura.png" : "archivo");
+    if (f.size > ATT_MAX_BYTES) { errs.push(`${name}: pasa los 25 MB.`); continue; }
     if (S.chat.att.length >= ATT_MAX) { errs.push(`Máximo ${ATT_MAX} adjuntos por mensaje.`); break; }
-    S.chat.att.push({ file: f, url: URL.createObjectURL(f) });
+    S.chat.att.push({ id: ++attSeq, file: f, name, url: URL.createObjectURL(f), mime: f.type, size: f.size, status: "idle", desc: null });
   }
   if (errs.length) toast(errs.join(" "), "danger");
   paintTray();
 }
 function removeAttachment(i) {
   const [a] = S.chat.att.splice(i, 1);
-  if (a) URL.revokeObjectURL(a.url);
+  if (a && a.file) URL.revokeObjectURL(a.url);
   paintTray();
   const ta = $("#ta");
   if (ta) ta.focus();
 }
-/** Sube las imágenes elegidas (una por una) y devuelve sus descriptores; si una falla, no manda nada. */
+/** Sube un adjunto. Deja el estado en el propio adjunto (subiendo, listo o con error) y vuelve a pintar la bandeja. */
+async function uploadOne(convId, a) {
+  a.status = "uploading"; a.err = "";
+  paintTray();
+  try {
+    const res = await fetch(`/api/chat/${encodeURIComponent(convId)}/attachments`, { method: "POST", headers: { "Content-Type": (a.file && a.file.type) || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) }, body: a.file });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `error ${res.status}`);
+    a.desc = j; a.status = "done";
+  } catch (err) { a.status = "error"; a.err = err.message; throw err; }
+  finally { paintTray(); }
+}
+/** Sube lo que falta (una por una) y devuelve los descriptores en orden; si una falla, no manda nada y queda con "Reintentar". */
 async function uploadAttachments(convId) {
   const out = [];
   for (const a of S.chat.att) {
-    const res = await fetch(`/api/chat/${encodeURIComponent(convId)}/attachments`, { method: "POST", headers: { "Content-Type": a.file.type }, body: a.file });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`${a.file.name || "Una imagen"}: ${j.error || `error ${res.status}`}`);
-    out.push(j);
+    if (!a.desc) {
+      try { await uploadOne(convId, a); }
+      catch (err) { throw new Error(`${a.name}: ${err.message}`); }
+    }
+    out.push(a.desc);
   }
   return out;
+}
+/** Menú del clip: elegir una imagen o cualquier archivo. */
+function toggleClipMenu(open) {
+  const menu = $("#clip-menu"), b = $("[data-attach]");
+  if (!menu || !b) return;
+  const next = open === undefined ? menu.hidden : open;
+  menu.hidden = !next; b.setAttribute("aria-expanded", String(next));
+  if (next) { const first = $(".send-mi", menu); if (first) first.focus(); }
+}
+function bindClipMenu(host) {
+  const menu = $("#clip-menu", host);
+  if (!menu) return;
+  const outside = (e) => { if (!menu.isConnected) return document.removeEventListener("pointerdown", outside, true); if (!e.target.closest(".clip-wrap")) toggleClipMenu(false); };
+  document.addEventListener("pointerdown", outside, true);
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); toggleClipMenu(false); const b = $("[data-attach]"); if (b) b.focus(); }
+    else if (e.key === "Tab") toggleClipMenu(false);
+  });
+}
+// ----- lo que hay en la conversación: imágenes y archivos (miniaturas, visor y panel Archivos) -----
+/** Imágenes y archivos de la conversación en orden: los adjuntos de cada mensaje, las imágenes generadas y las rutas locales que menciona el chat. */
+function convMedia() {
+  const conv = S.chat.conv;
+  if (!conv) return [];
+  const out = [];
+  for (const m of conv.messages || []) {
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    const who = m.role === "user" ? "user" : "assistant";
+    for (const a of m.attachments || []) {
+      const cap = attachmentCapability(a.name);
+      out.push({ kind: IMG_MIME.test(a.mime || "") ? "image" : "file", url: attUrl(conv.id, a.name), name: attachmentDisplayName(a.name), who, ts: m.ts, size: a.size, path: a.path, desc: a, askable: Boolean(a.name), label: cap.label, cap: cap.cap });
+    }
+    for (const a of m.images || []) if (a && a.name) out.push({ kind: "image", url: `/api/generated-images/${encodeURIComponent(a.name)}`, name: a.name, who: "assistant", ts: m.ts, label: "Imagen generada" });
+    for (const p of localImagePaths(m.content)) out.push({ kind: "image", url: `/api/local-image?path=${encodeURIComponent(p)}`, name: baseName(p), who, ts: m.ts, path: p, label: "Imagen local" });
+    for (const p of localFilePaths(m.content)) out.push({ kind: "file", url: `/api/local-file?path=${encodeURIComponent(p)}`, name: baseName(p), who, ts: m.ts, path: p, local: true, label: "Lo armó el asistente" });
+  }
+  return out;
+}
+/** Para el visor: las imágenes de la conversación y las de la bandeja. Fuera del chat no hay nada: el visor abre la imagen sola. */
+function viewerCollect() {
+  if (!isChatShown()) return {};
+  const sent = convMedia().filter((x) => x.kind === "image").map((x) => ({ url: x.url, name: x.name, who: x.who, time: x.ts ? relTime(x.ts) : "", size: x.size, path: x.path, askable: x.askable, desc: x.desc }));
+  const tray = S.chat.att.filter(attIsImage).map((a) => ({ url: a.url, name: a.name, size: a.size, who: "user" }));
+  return { sent, tray };
+}
+function revealPath(p) {
+  if (!p) return toast("No sé dónde quedó ese archivo.", "danger");
+  api("POST", "/api/reveal", { path: p }).catch((err) => toast(err.message, "danger"));
+}
+const viewerActions = {
+  notify: (t, tone) => toast(t, tone),
+  reveal: (it) => revealPath(it.path),
+  remove: (it) => { const i = S.chat.att.findIndex((a) => a.url === it.url); if (i >= 0) removeAttachment(i); },
+  // "Preguntar sobre esta": la imagen ya está subida a esta conversación, se suma a la bandeja sin volver a subirla.
+  ask: (it) => {
+    if (!it.desc || S.chat.streaming) return;
+    if (S.chat.att.some((a) => a.desc && a.desc.name === it.desc.name)) return;
+    if (S.chat.att.length >= ATT_MAX) return toast(`Máximo ${ATT_MAX} adjuntos por mensaje.`, "danger");
+    S.chat.att.push({ id: ++attSeq, file: null, name: it.name, url: it.url, mime: it.desc.mime, size: it.desc.size, status: "done", desc: it.desc });
+    paintTray();
+    const ta = $("#ta");
+    if (ta) ta.focus();
+    toast("Sumada al mensaje. Escribí tu pregunta.", "info");
+  },
+};
+// ----- tarjetas de archivos que armó el asistente: tamaño o "Ya no está en la carpeta", Abrir y Mostrar en la carpeta -----
+const fileInfo = new Map();
+function hydrateFileCards(root = document) {
+  for (const c of root.querySelectorAll("[data-local-file]:not([data-hydrated])")) {
+    c.dataset.hydrated = "1";
+    const p = c.dataset.localFile;
+    let info = fileInfo.get(p);
+    if (!info) {
+      info = fetch(`/api/local-file?info=1&path=${encodeURIComponent(p)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      fileInfo.set(p, info);
+      info.then((j) => { if (!j) fileInfo.delete(p); });
+    }
+    info.then((j) => {
+      if (!c.isConnected) return;
+      const sz = c.querySelector("[data-file-size]");
+      if (j && j.ok) { if (sz) sz.textContent = `${fmtBytes(j.size)} · `; return; }
+      c.dataset.missing = "1";
+      if (sz) sz.textContent = "Ya no está en la carpeta · ";
+      for (const b of c.querySelectorAll("button, a")) { b.setAttribute("aria-disabled", "true"); b.tabIndex = -1; if (b.tagName === "BUTTON") b.disabled = true; }
+    });
+  }
+}
+function observeFileCards() {
+  let t = 0;
+  new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => hydrateFileCards(), 60); }).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("click", (e) => {
+    const card = e.target.closest && e.target.closest("[data-local-file]");
+    if (!card || card.dataset.missing) return;
+    if (e.target.closest("[data-file-reveal]")) { e.preventDefault(); return revealPath(card.dataset.localFile); }
+    if (e.target.closest("[data-file-open]")) {
+      e.preventDefault();
+      const a = document.createElement("a");
+      a.href = `/api/local-file?path=${encodeURIComponent(card.dataset.localFile)}`; a.download = baseName(card.dataset.localFile);
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+  });
+  hydrateFileCards();
+}
+// ----- panel "Archivos de la conversación" -----
+function filesButtonHtml() {
+  const n = convMedia().length;
+  return `<button type="button" class="lg-btn lg-btn-ghost files-btn" data-size="sm" data-files-toggle aria-pressed="${S.chat.shelf.open}" aria-controls="shelf" title="Imágenes y archivos de esta conversación">${icon("clip", 16)}<span>Archivos</span>${n ? `<span class="files-n">${n}</span>` : ""}</button>`;
+}
+const SHELF_FILTERS = [["all", "Todo"], ["img", "Imágenes"], ["file", "Archivos"]];
+function shelfItemHtml(x) {
+  const meta = [fmtBytes(x.size), whoLabel(x.who), x.ts ? relTime(x.ts) : "", x.label].filter(Boolean).join(" · ");
+  const open = x.local ? `<button type="button" class="lg-btn lg-btn-ghost" data-size="sm" data-file-open>Abrir</button>` : `<a class="lg-btn lg-btn-ghost" data-size="sm" href="${esc(x.url)}" download="${esc(x.name)}">Abrir</a>`;
+  return `<div class="sh-file"${x.local ? ` data-local-file="${esc(x.path)}"` : ""}><span class="fico">${esc(extBadge(x.name))}</span><div class="fmeta"><div class="fname" title="${esc(x.name)}">${esc(x.name)}</div><div class="fsub">${x.local ? `<span data-file-size></span>${esc([whoLabel(x.who), x.ts ? relTime(x.ts) : "", x.label].filter(Boolean).join(" · "))}` : esc(meta)}</div></div>${open}</div>`;
+}
+function shelfHtml() {
+  const items = convMedia(), pend = S.chat.att;
+  const f = S.chat.shelf.filter;
+  const imgs = items.filter((x) => x.kind === "image"), files = items.filter((x) => x.kind === "file");
+  const counts = { all: items.length, img: imgs.length, file: files.length, pending: pend.length };
+  const filters = pend.length ? [...SHELF_FILTERS, ["pending", "Sin mandar"]] : SHELF_FILTERS;
+  const seg = filters.map(([k, t]) => `<button type="button" class="sh-seg" data-shelf-filter="${k}" aria-pressed="${f === k}">${t} <span class="sh-n">${counts[k]}</span></button>`).join("");
+  let body = "";
+  if (f === "pending") {
+    body = pend.length ? `<div class="sh-list">${pend.map((a) => `<div class="sh-file"><span class="fico">${esc(extBadge(a.name))}</span><div class="fmeta"><div class="fname" title="${esc(a.name)}">${esc(a.name)}</div><div class="fsub">${esc([fmtBytes(a.size), "Sin mandar", attachmentCapability(a.name).label].filter(Boolean).join(" · "))}</div></div></div>`).join("")}</div>` : "";
+  } else {
+    const showImgs = (f === "all" || f === "img") && imgs.length, showFiles = (f === "all" || f === "file") && files.length;
+    if (showImgs) body += `<div class="sh-grid">${imgs.map((x) => `<a class="sh-th" href="${esc(x.url)}" data-img-zoom title="${esc(x.name)}"><img src="${esc(x.url)}" alt="${esc(x.name)}" loading="lazy"><span class="sh-who">${whoLabel(x.who)}</span></a>`).join("")}</div>`;
+    if (showFiles) body += `<div class="sh-list">${files.map(shelfItemHtml).join("")}</div>`;
+  }
+  if (!body) body = `<p class="sh-empty">${items.length || pend.length ? "No hay nada en este filtro." : "Todavía no hay archivos en esta conversación"}</p>`;
+  return `<div class="sh-head"><h3 class="sh-title">Archivos de la conversación</h3><button type="button" class="tx" data-files-toggle aria-label="Cerrar el panel de archivos" title="Cerrar">${icon("x", 16)}</button></div>
+    <div class="sh-segs" role="group" aria-label="Filtro">${seg}</div>
+    <div class="sh-body">${body}</div>
+    <div class="sh-foot"><p>Quedan en tu PC, en la carpeta de esta conversación. Mirarlos no usa Claude.</p><button type="button" class="lg-btn lg-btn-glass" data-size="sm" data-shelf-folder>Abrir carpeta</button></div>`;
+}
+function paintShelf() {
+  const el = $("#shelf");
+  if (!el) return;
+  el.hidden = !S.chat.shelf.open;
+  const b = $(".files-btn");
+  if (b) b.outerHTML = filesButtonHtml();
+  if (S.chat.shelf.open) el.innerHTML = shelfHtml();
+  hydrateFileCards(el);
+}
+function toggleShelf(open, filter) {
+  S.chat.shelf.open = open === undefined ? !S.chat.shelf.open : open;
+  if (filter) S.chat.shelf.filter = filter;
+  paintShelf();
+  const target = S.chat.shelf.open ? $("#shelf [data-files-toggle]") : $(".files-btn");
+  if (target) target.focus();
 }
 /** "Pensar más" no sirve con el borrador vacío, con el chat respondiendo ni con "nota:" o "plan:" (esas no usan Claude). */
 function thinkMoreDisabled(draft, streaming) {
@@ -2337,19 +2570,22 @@ async function submitComposer(ta, { think = false } = {}) {
     try { atts = await uploadAttachments(S.chat.conv.id); }
     catch (err) { toast(err.message, "danger"); return; }
     finally { S.chat.uploading = false; if (tray) tray.removeAttribute("aria-busy"); }
-    for (const a of S.chat.att) URL.revokeObjectURL(a.url);
+    for (const a of S.chat.att) if (a.file) URL.revokeObjectURL(a.url);
     S.chat.att = [];
+    paintShelf();
   }
   drafts.clear(S.chat.conv.id);
   sendMsg(t, atts, { think });
 }
 function msgAttachments(m) {
   if (!m.attachments || !m.attachments.length || !S.chat.conv) return "";
-  return `<div class="md-imgs msg-atts">${m.attachments.map((a, i) => {
-    const url = attUrl(S.chat.conv.id, a.name);
-    if (a.mime === "application/pdf" || /\.pdf$/i.test(String(a.name || ""))) return `<a class="msg-att-file" href="${url}" target="_blank" rel="noopener" title="Abrir el PDF en otra pestaña">${icon("clip")}<span>PDF adjunto ${i + 1}</span></a>`;
-    return imageFigure(url, a.name || `Imagen adjunta ${i + 1}`, { alt: `Imagen adjunta ${i + 1}` });
-  }).join("")}</div>`;
+  const cards = m.attachments.map((a, i) => {
+    const url = attUrl(S.chat.conv.id, a.name), name = attachmentDisplayName(a.name);
+    if (IMG_MIME.test(a.mime || "")) return imageFigure(url, name || `Imagen adjunta ${i + 1}`, { alt: `Imagen adjunta ${i + 1}` });
+    const cap = attachmentCapability(a.name);
+    return `<div class="fcard" data-cap="${cap.cap}"><span class="fico">${esc(extBadge(name))}</span><div class="fmeta"><div class="fname" title="${esc(name)}">${esc(name)}</div><div class="fsub">${esc(fmtBytes(a.size))}${a.size ? " · " : ""}<span class="tag" data-cap="${cap.cap}" title="${esc(cap.hint)}">${esc(cap.label)}</span></div></div><div class="fact"><a class="lg-btn lg-btn-ghost" data-size="sm" href="${esc(url)}" download="${esc(name)}">Descargar</a></div></div>`;
+  });
+  return `<div class="md-imgs msg-atts">${cards.join("")}</div>`;
 }
 /** La conversación que el usuario tiene abierta es la activa: el proceso vivo del chat la sigue. */
 function setActiveConv(id) {
@@ -2419,7 +2655,8 @@ function msgHtml(m, _i, list = []) {
     ? `<div class="lg-alert" data-tone="${m.status === "limit" ? "warning" : "danger"}" role="alert"><span class="lg-alert-icon">${icon("alert")}</span><div class="lg-alert-body"><p class="lg-alert-title">${m.status === "limit" ? "Claude se quedó sin uso" : "No pude responder"}</p><p class="lg-alert-text">${esc(m.error || "")}${m.status === "limit" && m.resetsAt ? ` Vuelve ${esc(relTime(m.resetsAt))}.` : ""}${m.status === "limit" ? " Podés pasar al proveedor alternativo arriba o activar el fallback automático en Ajustes." : ""}</p>${H.repairOffer(m, list) ? `<div class="lg-alert-actions">${btn("Reparar y reintentar", { variant: "glass", size: "sm", icon: "refresh", attrs: `data-repair="${esc(m.id)}" title="Arranca una sesión limpia para esta conversación y vuelve a mandar tu último mensaje"` })}</div>` : ""}</div></div>` : "";
   return `<div class="msg" data-role="assistant" data-id="${esc(m.id)}"><div class="bubble md">${m.content ? renderMarkdown(stripActionBlocks(m.content)) : ""}</div>${msgImages(m)}${msgSources(m)}${actionChips(m)}${alert}<div class="meta">${icon("sparkle", 14)}${esc(provLabel(m))}${m.quick ? ' <span class="msg-tag">consulta rápida</span>' : ""} · ${esc(relTime(m.ts))}${H.formatUsd(m.cost) ? ` <span class="mono">· ${esc(H.formatUsd(m.cost))}</span>` : ""}${m.status === "cancelled" ? " · detenido" : ""}${m.content ? `<button type="button" class="copy-msg" data-copy-msg="${esc(m.id)}" aria-label="Copiar la respuesta completa">${icon("copy", 14)}<span>Copiar respuesta</span></button>` : ""}</div></div>`;
 }
-installImageZoom(); // una vez: agranda las miniaturas locales en cualquier pantalla
+installViewer(document, { collect: viewerCollect, actions: viewerActions }); // una vez: el visor agranda las miniaturas locales en cualquier pantalla
+observeFileCards(); // una vez: las tarjetas de archivos del asistente miran si el archivo sigue ahí
 async function chatClick(e) {
   if (e.target.closest("[data-full-resume]")) {
     // Un solo uso y por conversación: el próximo mensaje retoma la sesión original con todo el contexto.
@@ -2461,9 +2698,17 @@ async function chatClick(e) {
   }
   const del = e.target.closest("[data-del-conv]");
   if (del) return confirmDeleteConv(del.dataset.delConv);
-  if (e.target.closest("[data-attach]")) return $("#att-input").click();
+  if (e.target.closest("[data-attach]")) return toggleClipMenu();
+  const pick = e.target.closest("[data-attach-pick]");
+  if (pick) { toggleClipMenu(false); return $(pick.dataset.attachPick === "img" ? "#att-img-input" : "#att-input").click(); }
   const rmAtt = e.target.closest("[data-att-remove]");
   if (rmAtt) return removeAttachment(+rmAtt.dataset.attRemove);
+  const retry = e.target.closest("[data-att-retry]");
+  if (retry) { const a = S.chat.att[+retry.dataset.attRetry]; if (a && S.chat.conv) uploadOne(S.chat.conv.id, a).catch((err) => toast(`${a.name}: ${err.message}`, "danger")); return; }
+  if (e.target.closest("[data-files-pending]")) return toggleShelf(true, "pending");
+  const sf = e.target.closest("[data-shelf-filter]");
+  if (sf) { S.chat.shelf.filter = sf.dataset.shelfFilter; paintShelf(); const again = $(`#shelf [data-shelf-filter="${S.chat.shelf.filter}"]`); if (again) again.focus(); return; }
+  if (e.target.closest("[data-shelf-folder]")) { const x = convMedia().find((i) => i.path); return x ? revealPath(x.path) : toast("Todavía no hay archivos guardados de esta conversación.", "info"); }
   const nw = e.target.closest("[data-new]");
   if (nw) {
     if (S.chat.streaming) return;
