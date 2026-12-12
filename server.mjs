@@ -13,7 +13,7 @@ import { MAX_ATTACH_BYTES, saveAttachment, resolveAttachment, collectAttachments
 import { LiveChat, wakeAllowed, countWake, assistantName, liveDecision, applyWakeCost, liveWakeCounts } from "./lib/livechat.mjs";
 import { extractSuggestions } from "./public/suggest.js";
 import { stripActionBlocks } from "./public/md.js";
-import { assistantStatus, dueJobs, closingDecision, applyClosingAnswer, liveBlockReason, JOBS, applyWorkToday, applyPersonalMode, weeklyDue, WEEKLY_WEEKDAY, workFlowOn } from "./lib/schedule.mjs";
+import { assistantStatus, dueJobs, closingDecision, applyClosingAnswer, liveBlockReason, JOBS, applyWorkToday, applyPersonalMode, weeklyDue, WEEKLY_WEEKDAY, workFlowOn, workdayKey, isOnWorkday } from "./lib/schedule.mjs";
 import { modelFor, effectiveModel } from "./lib/models.mjs";
 import { localDateKey, localTime, zonedParts, addDays } from "./lib/time.mjs";
 import { validatePlan, validateInbox, INBOX_STATUSES } from "./lib/validate.mjs";
@@ -1612,7 +1612,8 @@ function startWeekly(now, settings, sv) {
 const TEAMS_OPEN = ["pendiente", "decidido"]; // inbox de Teams sin responder
 const todayPlanOpen = (plan, today) => ((plan && plan.days && plan.days[today]) || []).filter((i) => !i.done);
 const inboxOpen = (inbox) => ((inbox && inbox.items) || []).filter((i) => TEAMS_OPEN.includes(i.status));
-const isToday = (iso, today) => Boolean(iso) && Number.isFinite(Date.parse(iso)) && localDateKey(new Date(iso)) === today;
+// El cierre trabaja con el día de trabajo (workdayKey): pasada la medianoche y antes del corte sigue siendo el de ayer.
+const isToday = isOnWorkday;
 
 /**
  * Resumen para el cierre: lo que hicieron las sesiones hoy (mensajes entrantes del buzón y de los
@@ -1620,7 +1621,7 @@ const isToday = (iso, today) => Boolean(iso) && Number.isFinite(Date.parse(iso))
  * responder), el costo y los despertares de hoy y las notas abiertas.
  */
 async function closingSummary(now = new Date()) {
-  const today = localDateKey(now);
+  const today = workdayKey(now);
   const [queue, plan, inbox, agentInbox, index, notes, settings, state, convs] = await Promise.all([
     readJson("queue.json"), readJson("plan.json"), readJson("inbox.json"), readJson("agent-inbox.json"), readJson("sessions.json"),
     readNotes(), getSettings(), getState(), allConversations(),
@@ -1689,7 +1690,7 @@ async function applyClosingDecisions(decisions, now = new Date()) {
 
 /** El cierre ya dentro de las dos cadenas: devuelve la cola nueva (o la misma si no había abiertos). */
 async function closeInChain(decisions, now, queue, apply) {
-  const today = localDateKey(now), tomorrow = addDays(today, 1);
+  const today = workdayKey(now), tomorrow = addDays(today, 1);
   const [plan, inbox] = await Promise.all([readJson("plan.json"), readJson("inbox.json")]);
   const queueIds = new Set(openItems(queue, today).map((i) => i.id));
   const planIds = new Set(todayPlanOpen(plan, today).map((i) => i.id));

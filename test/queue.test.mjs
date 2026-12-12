@@ -168,6 +168,20 @@ test("openItems con today: lo movido (no teams) reaparece abierto el día al que
   assert.throws(() => closeDay(q, {}, "2026-11-27", tomorrow), /q-1/, "el que reapareció también necesita decisión");
 });
 
+test("closeDay pasada la medianoche cierra el día anterior: lo que reaparece con la fecha nueva no necesita decisión", () => {
+  let q = addQueueItem(EMPTY_QUEUE, normalizeQueueItem(reply({ text: "info" }), { id: "q-1", now }), now).queue;
+  q = closeDay(q, { "q-1": "move" }, "2026-11-26", now).queue; // pasa al 26
+  q = addQueueItem(q, normalizeQueueItem(reply({ text: "nuevo" }), { id: "q-2", now: new Date("2026-11-26T20:00:00Z") }), new Date("2026-11-26T20:00:00Z")).queue;
+  // 27/11 00:30 local (03:30Z): se cierra el 26, tomorrow = 27. q-1 reaparece recién el 27.
+  const madrugada = new Date("2026-11-27T03:30:00Z");
+  const r = closeDay(q, { "q-1": "move", "q-2": "move" }, "2026-11-27", madrugada);
+  assert.equal(r.queue.items.find((i) => i.id === "q-1").movedTo, "2026-11-27");
+  assert.equal(r.queue.items.find((i) => i.id === "q-2").movedTo, "2026-11-27");
+  // El del 26 que reaparecía el 27 no figura como abierto de ese cierre.
+  const q3 = closeDay(EMPTY_QUEUE, {}, "2026-11-27", madrugada);
+  assert.deepEqual(q3, { queue: EMPTY_QUEUE, planActions: [] });
+});
+
 test("reopenQueueItem: un resuelto vuelve a quedar abierto, mismo id y sin resolución", () => {
   let q = addQueueItem(EMPTY_QUEUE, normalizeQueueItem(reply({ kind: "cold", estimateUsd: 3.5 }), { id: "q-1", now }), now).queue;
   q = resolveQueueItem(q, "q-1", null, later(1)).queue;

@@ -2,7 +2,7 @@ import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_SETTINGS, assistantStatus, isJobDue, closingDecision, applyClosingAnswer, morningShouldStart, JOBS, liveBlockReason, applyWorkToday, applyPersonalMode, workFlowOn,
+  DEFAULT_SETTINGS, assistantStatus, isJobDue, closingDecision, applyClosingAnswer, morningShouldStart, JOBS, liveBlockReason, applyWorkToday, applyPersonalMode, workFlowOn, isOnWorkday,
 } from "../lib/schedule.mjs";
 
 // Fechas en UTC; Argentina es UTC-3. 2026-11-17 es martes.
@@ -138,6 +138,15 @@ test("Cerrar por hoy de madrugada (antes de las 06:00) cierra el día anterior, 
   assert.equal(assistantStatus(madrugada, S(), { closing: c }).reason, "cerrado-hoy");
   // El jueves a las 09:00 amanece prendido.
   assert.equal(assistantStatus(at("2026-11-19T12:00:00Z"), S(), { closing: c }).on, true);
+});
+
+test("isOnWorkday: de madrugada un instante pertenece al día de trabajo anterior", () => {
+  assert.equal(isOnWorkday("2026-11-19T03:30:00Z", "2026-11-18"), true); // 19/11 00:30 local
+  assert.equal(isOnWorkday("2026-11-19T03:30:00Z", "2026-11-19"), false);
+  assert.equal(isOnWorkday("2026-11-19T09:00:00Z", "2026-11-19"), true); // 06:00
+  assert.equal(isOnWorkday("2026-11-18T15:00:00Z", "2026-11-18"), true);
+  assert.equal(isOnWorkday("basura", "2026-11-18"), false);
+  assert.equal(isOnWorkday(null, "2026-11-18"), false);
 });
 
 test("Cerrar por hoy desde las 06:00 cierra ese mismo día", () => {

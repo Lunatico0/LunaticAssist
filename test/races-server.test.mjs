@@ -10,6 +10,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { localDateKey, addDays } from "../lib/time.mjs";
+import { workdayKey } from "../lib/schedule.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -30,7 +31,7 @@ async function startServer(port, data) {
 // Muchos pendientes del inbox: el cierre tarda (dos escrituras por cada uno) y la carrera tiene lugar.
 function closingData(prefix, n) {
   const data = mkdtempSync(path.join(tmpdir(), prefix));
-  const today = localDateKey(new Date());
+  const today = workdayKey(new Date()); // el cierre usa el dia de trabajo
   const iso = new Date().toISOString();
   writeFileSync(path.join(data, "settings.json"), JSON.stringify({ active: true, workdays: [0, 1, 2, 3, 4, 5, 6] }));
   writeFileSync(path.join(data, "plan.json"), JSON.stringify({ version: 1, days: { [today]: [] } }));

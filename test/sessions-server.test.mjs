@@ -9,6 +9,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { localDateKey, addDays } from "../lib/time.mjs";
+import { workdayKey } from "../lib/schedule.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -16,7 +17,7 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 test("server: registro de sesiones, pedirle a una sesión, resumen y cierre con decisiones", { timeout: 40000 }, async () => {
   const port = 4601;
   const data = mkdtempSync(path.join(tmpdir(), "asis-sessions-"));
-  const today = localDateKey(new Date());
+  const today = workdayKey(new Date()); // el cierre usa el dia de trabajo
   const tomorrow = addDays(today, 1);
   const iso = new Date().toISOString();
   writeFileSync(path.join(data, "settings.json"), JSON.stringify({ active: true, workdays: [0, 1, 2, 3, 4, 5, 6], autoWakeDailyMax: 9 }));
@@ -130,7 +131,7 @@ test("server: registro de sesiones, pedirle a una sesión, resumen y cierre con 
 test("server: un cierre que no se puede guardar entero no toca nada, y reintentarlo no duplica", { timeout: 40000 }, async () => {
   const port = 4604;
   const data = mkdtempSync(path.join(tmpdir(), "asis-closing-"));
-  const today = localDateKey(new Date());
+  const today = workdayKey(new Date()); // el cierre usa el dia de trabajo
   const tomorrow = addDays(today, 1);
   const planDoc = { version: 1, days: { [today]: [{ id: "p-1", text: "Revisar el deploy de Kiosko", time: null, done: false }] } };
   // Fecha que no es ISO: el inbox ya no pasa la validación cuando se lo quiere guardar.
