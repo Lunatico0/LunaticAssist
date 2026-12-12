@@ -8,6 +8,7 @@ import path from "node:path";
 import {
   createFeed, resolveFeedDir, groupEntries, toMarkdown, toHtml, logoffToHtml, parseArchive,
   formatHeaderDate, parseHeaderDate, normalizeItem, normalizeNext, todayLocal,
+  backupAllowed,
 } from "../lib/feed.mjs";
 
 const TODAY = "2026-12-12";
@@ -238,13 +239,37 @@ test("flushFeed: writeLog false no toca flush.log; quiet no escribe si no hubo n
   assert.match(readFileSync(path.join(dir, "flush.log"), "utf8"), /2026-12-01 → 1 commits volcados/);
 });
 
+test("ensureDailyBackup rehace la copia del día si la que hay vino de otra carpeta o no tiene marca (datos de prueba)", () => {
+  const { feed, dir, backupRoot } = setup();
+  writeFileSync(path.join(dir, "commits.json"), '{"entries":["real"]}\n');
+  const day = path.join(backupRoot, TODAY);
+  mkdirSync(day, { recursive: true });
+  writeFileSync(path.join(day, "commits.json"), '{"entries":["prueba"]}\n');
+  assert.equal(feed.ensureDailyBackup(TODAY).created, true);
+  assert.equal(readFileSync(path.join(day, "commits.json"), "utf8"), '{"entries":["real"]}\n');
+  writeFileSync(path.join(day, "source.json"), JSON.stringify({ dir: path.join(dir, "..", "otra") }));
+  writeFileSync(path.join(day, "commits.json"), '{"entries":["otra"]}\n');
+  assert.equal(feed.ensureDailyBackup(TODAY).created, true);
+  assert.equal(readFileSync(path.join(day, "commits.json"), "utf8"), '{"entries":["real"]}\n');
+  assert.equal(feed.ensureDailyBackup(TODAY).created, false);
+});
+
+test("backupAllowed: solo la carpeta configurada en el perfil (o cualquiera si el perfil no fija una)", () => {
+  const conf = path.join(tmpdir(), "feed-real");
+  assert.equal(backupAllowed(conf, { feed: { dir: conf } }), true);
+  assert.equal(backupAllowed(conf + path.sep + ".", { feed: { dir: conf } }), true);
+  assert.equal(backupAllowed(path.join(tmpdir(), "otra"), { feed: { dir: conf } }), false);
+  assert.equal(backupAllowed(path.join(tmpdir(), "otra"), { feed: { dir: "" } }), true);
+  assert.equal(backupAllowed(path.join(tmpdir(), "otra"), {}), true);
+});
+
 test("ensureDailyBackup copia lo que existe una vez por día y deja los 14 más nuevos", () => {
   const { feed, dir, archivePath, backupRoot } = setup();
   writeFileSync(path.join(dir, "commits.json"), '{"entries":[]}\n');
   writeFileSync(archivePath, "# December 1, 2026\n");
   const r = feed.ensureDailyBackup(TODAY);
   assert.equal(r.created, true);
-  assert.deepEqual(readdirSync(path.join(backupRoot, TODAY)).sort(), ["commits.json", "work-commits.txt"]);
+  assert.deepEqual(readdirSync(path.join(backupRoot, TODAY)).sort(), ["commits.json", "source.json", "work-commits.txt"]);
   writeFileSync(path.join(dir, "commits.json"), '{"entries":[1]}\n');
   assert.equal(feed.ensureDailyBackup(TODAY).created, false);
   assert.equal(readFileSync(path.join(backupRoot, TODAY, "commits.json"), "utf8"), '{"entries":[]}\n');

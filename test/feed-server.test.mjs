@@ -241,6 +241,13 @@ test("createFeedService: flushTick y backup no hacen nada con isOn false, y sí 
   assert.ok(existsSync(path.join(dataDir, "feed-backup", "2026-12-12", "commits.json")));
   assert.match(readFileSync(archive, "utf8"), /### viejo/);
 
+  const ajena = createFeedService({
+    env: { ASISTENTE_FEED_DIR: dir, ASISTENTE_FEED_ARCHIVE: archive }, profile: { feed: { dir: path.join(base, "la-real") } }, test: false,
+    dataDir: path.join(base, "data2"), today: () => "2026-12-12", isOn: async () => true,
+  });
+  await ajena.backup();
+  assert.equal(existsSync(path.join(base, "data2", "feed-backup")), false);
+
   const none = createFeedService({ env: {}, profile: {}, test: false, dataDir, isOn: async () => true });
   assert.deepEqual(await none.state(), { configured: false, on: true, enabled: false });
   assert.equal(await none.flushTick(), null);

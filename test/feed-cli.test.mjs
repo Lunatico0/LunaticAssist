@@ -154,6 +154,17 @@ test("flush.mjs: vuelca días viejos, imprime las líneas de siempre y no toca f
   assert.ok(existsSync(path.join(env.ASISTENTE_DATA, "feed-backup", today())));
 });
 
+test("flush.mjs sobre una carpeta que no es la del perfil (un shim de prueba) no escribe el backup del asistente", () => {
+  const { base, env } = setup();
+  const profile = JSON.parse(readFileSync(TEST_PROFILE, "utf8"));
+  profile.feed = { dir: path.join(base, "la-real") };
+  const profileFile = path.join(base, "profile.json");
+  writeFileSync(profileFile, JSON.stringify(profile));
+  const r = run("flush.mjs", [], { ...env, ASISTENTE_PROFILE: profileFile });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(path.join(env.ASISTENTE_DATA, "feed-backup")), false);
+});
+
 const OFF_CLI = "Teams commits feed is off. Turn it on in the assistant: Ajustes > Asistente > Feed de commits.";
 
 test("con el switch apagado (sin ajuste o feed:false) los tres CLI avisan por stderr, salen con 0 y no escriben nada", () => {
