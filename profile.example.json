@@ -6,5 +6,6 @@
   "projects": { "names": {}, "groupFolders": [] },
   "teams": { "importantGroups": [], "importantPeople": [], "excludedGroups": [] },
   "routine": { "enabled": false, "skill": "", "stateFile": "", "group": "asistente", "doneCommand": "", "publishDir": "", "publishSessionPath": "", "extraText": "" },
-  "claude": { "extraDeny": [] }
+  "claude": { "extraDeny": [] },
+  "feed": { "dir": "" }
 }

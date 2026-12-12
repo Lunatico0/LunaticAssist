@@ -220,10 +220,13 @@ const TABS = [
   { to: "sesiones", label: "Sesiones" },
   { to: "vista", label: "Vista" },
   { to: "notas", label: "Notas", count: () => (NOTES && S.notes ? NOTES.notesForPanel(S.notes).open.length : 0) },
+  { to: "feed", label: "Feed" },
   { to: "calendario", label: "Calendario" },
 ];
 // Título de la pestaña del navegador por ruta.
-const TITLES = { hoy: "Hoy", sesiones: "Sesiones", agentes: "Sesiones", vista: "Vista", notas: "Notas", calendario: "Calendario", ajustes: "Ajustes" };
+const TITLES = { hoy: "Hoy", sesiones: "Sesiones", agentes: "Sesiones", vista: "Vista", notas: "Notas", feed: "Feed", calendario: "Calendario", ajustes: "Ajustes" };
+// Feed de commits: pestaña y vista solo con el ajuste prendido (apagado por defecto).
+const feedOn = () => Boolean(S.settings && S.settings.feed === true);
 const isWide = () => H.layoutFor(window.innerWidth) === "wide";
 let popOpen = null; // popover abierto de la barra: "meet", "usage" o null
 
@@ -377,7 +380,7 @@ function renderTopbar() {
   const key = f && (f.dataset.pop ? `[data-pop="${f.dataset.pop}"]` : f.hasAttribute("data-day-toggle") ? "[data-day-toggle]" : f.getAttribute("href") ? `[href="${f.getAttribute("href")}"]` : null);
   const wide = isWide();
   bar.innerHTML = `<span class="lg-brand-mark owl" aria-hidden="true"><img src="/icon.svg" alt=""></span>${wide ? `<span class="lg-brand-name brand-name">${esc(S.profile.appName)}</span>` : ""}
-    <nav class="tabs" aria-label="Secciones">${TABS.map((t) => { const c = t.count ? t.count() : 0; return `<a href="#/${t.to}"${S.route === t.to ? ' aria-current="page"' : ""}>${esc(t.label)}${c ? `<span class="count" aria-label="${c} ${c === 1 ? "cosa te espera" : "cosas te esperan"}">${c}</span>` : ""}</a>`; }).join("")}</nav>
+    <nav class="tabs" aria-label="Secciones">${TABS.filter((t) => t.to !== "feed" || feedOn()).map((t) => { const c = t.count ? t.count() : 0; return `<a href="#/${t.to}"${S.route === t.to ? ' aria-current="page"' : ""}>${esc(t.label)}${c ? `<span class="count" aria-label="${c} ${c === 1 ? "cosa te espera" : "cosas te esperan"}">${c}</span>` : ""}</a>`; }).join("")}</nav>
     ${searchPill()}
     <span class="grow"></span>
     ${meetPill(wide)}${dayPill()}${savingChips()}${usagePill()}
@@ -3504,6 +3507,7 @@ const AJ_BODY = {
   asistente(s) {
     return `${ajHead("Asistente", "Cuándo trabaja solo y cuándo se queda quieto.")}
       ${ajSwitch("active", s.active, "Asistente activo", "Apagado, la app sale del flujo de trabajo: no mira Outlook, Teams ni Planner, no hay arranque del día, cierre ni repaso, y pausa los vigías de commits, PRs y artifacts. El chat y lo personal siguen andando.")}
+      ${ajSwitch("feed", s.feed === true, "Feed de commits", "Junta en una sola lista los commits que tus sesiones de Claude anotan al commitear, día por día y por proyecto, listos para copiar a Teams. Con eso se arma el Logging off del día. Cada mañana pasa los días anteriores al archivo work-commits.txt y borra el Logging off de ayer (nunca el de hoy), y guarda una copia diaria de respaldo. Apagado, no se ve la pestaña Feed y los comandos del feed avisan que está apagado.")}
       <hr class="divider">
       <div class="field"><span class="lbl-t" id="l-days">Días hábiles</span><div class="days" role="group" aria-labelledby="l-days">${WD.map(([l, n, name]) => `<button type="button" class="chip-btn" data-wd="${n}" aria-pressed="${s.workdays.includes(n)}" aria-label="${name}">${l}</button>`).join("")}</div></div>
       <div class="aj-row">
@@ -4211,7 +4215,17 @@ function connectEvents() {
 // ---------- router ----------
 // Una pantalla nueva se suma acá y en TABS (barra). "chat" es la ruta vieja: ahora el chat vive en Hoy.
 // "agentes" es la vista vieja de mensajes entre sesiones: sigue andando, pero la pestaña ya lleva a "sesiones".
-const VIEWS = { hoy: renderHoy, sesiones: renderSesiones, vista: renderVista, notas: renderNotas, calendario: renderCal, agentes: renderAgentes, ajustes: renderAjustes };
+// Feed: se carga aparte, así un server sin /feed.js (viejo, sin reiniciar) no tira abajo toda la app.
+function renderFeed(main) {
+  if (!feedOn()) {
+    main.innerHTML = panel({ body: empty("inbox", "El feed de commits está apagado", "Prendelo en Ajustes > Asistente.", `<a class="lg-btn lg-btn-glass" data-size="sm" href="#/ajustes"><span>Abrir Ajustes</span></a>`) });
+    return;
+  }
+  import("/feed.js")
+    .then((F) => { if (main.isConnected) F.mountFeed(main, { api, esc, icon, btn, panel, pageHeader, empty, skeleton, chip, toast }); })
+    .catch(() => { if (main.isConnected) main.innerHTML = panel({ body: empty("inbox", "El feed no cargó", "Reiniciá el asistente para que tome el feed.") }); });
+}
+const VIEWS = { hoy: renderHoy, sesiones: renderSesiones, vista: renderVista, notas: renderNotas, feed: renderFeed, calendario: renderCal, agentes: renderAgentes, ajustes: renderAjustes };
 const ALIASES = { chat: "hoy" };
 function render() {
   // En Hoy ya armado, se repintan las partes sin tirar el chat (foco, borrador y scroll quedan).

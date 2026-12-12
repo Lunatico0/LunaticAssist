@@ -198,3 +198,20 @@ test("sessionEffort: medium por defecto; acepta low, medium, high y rechaza lo d
   assert.match((await saveSettings({ sessionEffort: "max" })).errors.join(" "), /esfuerzo/i);
   assert.equal((await getSettings()).sessionEffort, "medium");
 });
+
+test("feed (Feed de commits): apagado por defecto, guarda true/false y rechaza lo que no es booleano", async () => {
+  const { DEFAULT_SETTINGS } = await import("../lib/schedule.mjs");
+  assert.equal(DEFAULT_SETTINGS.feed, false);
+  assert.equal((await getSettings()).feed, false);
+  assert.equal((await saveSettings({ feed: true })).ok, true);
+  assert.equal((await getSettings()).feed, true);
+  assert.equal((await saveSettings({ feed: false })).ok, true);
+  assert.equal((await getSettings()).feed, false);
+  await saveSettings({ feed: true });
+  for (const bad of ["si", 1, null, "true"]) {
+    const r = await saveSettings({ feed: bad });
+    assert.equal(r.ok, false, String(bad));
+    assert.deepEqual(r.errors, ["El feed de commits es sí o no."]);
+  }
+  assert.equal((await getSettings()).feed, true, "lo inválido no pisa");
+});

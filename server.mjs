@@ -73,6 +73,7 @@ import { createArtifactSync, artifactHash, artifactRequestText, ARTIFACTS_FILE, 
 import { LocalArtifactIndex, claudeProjectsRoot, lastUrlSegment, localArtifactLink, localArtifactCandidates, LOCAL_VIEW_PREFIX, LOCAL_WATCH_PREFIX } from "./lib/localartifacts.mjs";
 import { createRecipeStore, recipeCommand, buildRecipeMessage, recipeChatText, findRecipe, fillRecipe, recipeForPalette, recipesFor, holeDefaults, RECIPES_FILE } from "./lib/recipes.mjs";
 import { syncReplySkill } from "./lib/replyskill.mjs";
+import { createFeedService, handleFeedApi } from "./lib/feedserver.mjs";
 
 const PROFILE = getProfile();
 const APP_NAME = PROFILE.app.name;
@@ -89,6 +90,7 @@ const NO_DESKTOP = process.env.ASISTENTE_NO_DESKTOP === "1";
 // preparaciones, ni importar respuestas, ni el proceso vivo. Gastaban uso real en cada corrida.
 // Un test que necesite el scheduler lo prende con ASISTENTE_SCHEDULER=1 y un claude falso (ASISTENTE_FAKE_CLAUDE).
 const AUTO = !isTestServer() || process.env.ASISTENTE_SCHEDULER === "1";
+const FEED = createFeedService(); // Teams commits feed (docs/teams-feed.md)
 
 const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -105,6 +107,8 @@ const STATIC = {
   "/vista.js": ["vista.js", "text/javascript; charset=utf-8"],
   "/providers-ui.js": ["providers-ui.js", "text/javascript; charset=utf-8"],
   "/guia-ia.js": ["guia-ia.js", "text/javascript; charset=utf-8"],
+  "/feed.js": ["feed.js", "text/javascript; charset=utf-8"],
+  "/feed.css": ["feed.css", "text/css; charset=utf-8"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
 };
 
@@ -1761,6 +1765,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, URL_BASE);
     const { pathname } = url;
     const m = req.method;
+    if (pathname.startsWith("/api/feed/") && await handleFeedApi(req, res, url, FEED)) return;
 
     // Vista (6.1): la ruta cruda, antes de que new URL() resuelva los '..'.
     const rawPath = String(req.url || "").split("?")[0];
@@ -2827,6 +2832,9 @@ server.listen(PORT, HOST, () => {
   if (AUTO) setInterval(artifactTick, ARTIFACT_TICK_MS);
   // Cierre automático de sesiones muertas: abre procesos (PowerShell), así que con el mismo criterio que los otros.
   if (AUTO && !NO_DESKTOP) { setTimeout(livenessTick, 3000); setInterval(livenessTick, LIVENESS_MS); }
+  // Teams commits feed: backup diario al arrancar y volcado automático de los días anteriores.
+  FEED.backup().catch(() => {});
+  if (AUTO) { setTimeout(FEED.flushTick, 60000); setInterval(FEED.flushTick, 10 * 60000); }
 });
 
 process.on("SIGINT", () => shutdown("sigint"));

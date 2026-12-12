@@ -1,0 +1,11 @@
+/* Vista Feed: solo lo que lg.css y app.css no cubren. */
+.feed { display: flex; flex-direction: column; gap: var(--space-4); }
+.feed-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-4); align-items: start; }
+@media (max-width: 960px) { .feed-grid { grid-template-columns: minmax(0, 1fr); } }
+.feed-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.feed-bar > .grow { flex: 1 1 160px; }
+.feed-bar > .grow:empty { flex-basis: 0; }
+.feed-date { width: 168px; flex: none; height: 36px; padding: 0 10px; color-scheme: inherit; }
+.feed-md { padding: var(--space-3) var(--space-4); border: 1px solid var(--glass-edge); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.feed-md h3 { font-family: "Geist Mono", ui-monospace, monospace; }
+.feed-md code { font-family: "Geist Mono", ui-monospace, monospace; font-size: .92em; }
