@@ -271,6 +271,11 @@ export function mountProviders(deps) {
   let confirmDel = null;       // id con la confirmación de borrar clave abierta
 
   const list = () => (provData ? provData.providers : []);
+  const hiddenIds = () => new Set((provData && provData.hiddenProviders) || []);
+  /** Los que se ven en la lista: todos menos los que se quitaron (siguen en settings, con su clave). */
+  const shown = () => { const h = hiddenIds(); return list().filter((p) => !h.has(p.id)); };
+  /** Se puede quitar si está apagado o no tiene clave (guardada ni de entorno). */
+  const removable = (p) => !p.activo || (!(p.status || {}).keySaved && (p.status || {}).keySource !== "env");
   const statusOf = (p) => rowStatus(p, { localTime, test: results.get(p.id) });
   const arrowBtn = (glyph, label, attrs, disabled) => `<button type="button" class="lg-btn lg-btn-ghost" data-size="sm" data-icon-only aria-label="${esc(label)}" title="${esc(label)}" ${attrs}${disabled ? " disabled" : ""}>${glyph}</button>`;
   const switchBtn = (on, label, attrs) => `<button type="button" class="switch" role="switch" aria-checked="${Boolean(on)}" aria-label="${esc(label)}" ${attrs}></button>`;
@@ -323,12 +328,13 @@ export function mountProviders(deps) {
       <div class="saved">${btn(testing.has(p.id) ? "Probando…" : "Probar", { variant: "glass", size: "sm", attrs: `data-prov-test="${id}"${testing.has(p.id) ? " disabled aria-busy=\"true\"" : ""}` })}
         <span class="res" role="status"${res ? ` data-tone="${res.tone}"` : ""}>${res ? esc(res.text) : ""}</span>
         ${known ? "" : btn("Avanzado", { variant: "ghost", size: "sm", attrs: `data-prov-edit="${id}"` })}
+        ${removable(p) ? btn("Quitar de la lista", { variant: "ghost", size: "sm", attrs: `data-prov-remove="${id}" aria-label="Quitar ${esc(p.nombre)} de la lista"` }) : btn("Quitar de la lista", { variant: "ghost", size: "sm", attrs: `data-prov-remove-no="${id}" disabled title="Apagala antes para poder quitarla de la lista"` })}
         <div class="mv">${arrowBtn("↑", `Subir ${p.nombre}`, `data-prov-up="${id}"`, i === 0)}${arrowBtn("↓", `Bajar ${p.nombre}`, `data-prov-down="${id}"`, i === n - 1)}</div></div></div>`;
   }
 
   function bodyHtml() {
     if (!provData) return skeleton(3);
-    const ps = list(), c = claudeState();
+    const ps = shown(), c = claudeState();
     const items = [];
     if (c.on) items.push({ id: "claude", name: "Claude", status: c.until ? { label: `Sin uso hasta ${localTime(c.until)}`, tone: "warning" } : { label: "Lista", tone: "success" } });
     for (const p of ps) if (p.activo) items.push({ id: p.id, name: p.nombre, status: statusOf(p) });
@@ -376,10 +382,10 @@ export function mountProviders(deps) {
   }
 
   /** Guarda la lista entera. true si se guardó. */
-  async function saveProviders(next, message) {
+  async function saveProviders(next, message, extra = {}) {
     let ok = false;
     try {
-      setSettings(await api("PUT", "/api/settings", { providers: next.map(provPlain) }));
+      setSettings(await api("PUT", "/api/settings", { providers: next.map(provPlain), ...extra }));
       ok = true;
       toast(message || "Ajustes guardados");
     } catch (e) { toast(e.message, "danger"); }
@@ -487,11 +493,23 @@ export function mountProviders(deps) {
     return (await saveProviders(next)) ? id : null;
   }
 
+  /** Vuelve a la lista uno que se había quitado (al agregarlo de nuevo o pegarle una clave desde la guía). */
+  async function restore(id) {
+    if (!hiddenIds().has(id)) return;
+    try { setSettings(await api("PUT", "/api/settings", { hiddenProviders: [...hiddenIds()].filter((h) => h !== id) })); } catch (e) { toast(e.message, "danger"); }
+    await load();
+  }
+
+  /** Saca de la lista a uno apagado o sin clave: lo apaga y lo esconde, sin borrar ninguna clave. */
+  function removeFromList(p) {
+    return saveProviders(list().map((x) => (x.id === p.id ? { ...x, activo: false } : x)), `${p.nombre} salió de la lista. Volvés a tenerla con "Agregar otra IA"`, { hiddenProviders: [...hiddenIds(), p.id] });
+  }
+
   const guia = mountGuia({
     ...deps, list, settings, load, probe, addCustom, known: KNOWN, probeResult, keyProblem,
-    activate: (id) => { const p = list().find((x) => x.id === id); return saveProviders(list().map((x) => (x.id === id ? { ...x, activo: true } : x)), `${p ? p.nombre : "La IA"} prendida`); },
+    activate: (id) => { const p = list().find((x) => x.id === id); return saveProviders(list().map((x) => (x.id === id ? { ...x, activo: true } : x)), `${p ? p.nombre : "La IA"} prendida`, { hiddenProviders: [...hiddenIds()].filter((h) => h !== id) }); },
     setAutoFallback: async (on) => { setSettings(await api("PUT", "/api/settings", { autoFallback: on })); paint(); },
-    onKeyChanged: (id) => results.delete(id),
+    onKeyChanged: (id) => { results.delete(id); restore(id); },
   });
 
   /** Clics de la sección. true si lo atendió. */
@@ -526,10 +544,17 @@ export function mountProviders(deps) {
     const mv = t("[data-prov-up], [data-prov-down]");
     if (mv) {
       const up = mv.hasAttribute("data-prov-up"), id = up ? mv.dataset.provUp : mv.dataset.provDown;
-      const ps = list(), i = ps.findIndex((p) => p.id === id), j = up ? i - 1 : i + 1;
-      if (i >= 0 && j >= 0 && j < ps.length) { const next = [...ps]; [next[i], next[j]] = [next[j], next[i]]; saveProviders(next, `${ps[i].nombre} ${up ? "subió" : "bajó"} al lugar ${j + 2}`); }
+      const ps = shown(), i = ps.findIndex((p) => p.id === id), j = up ? i - 1 : i + 1;
+      if (i >= 0 && j >= 0 && j < ps.length) {
+        // Se intercambian de lugar en la lista completa (los quitados quedan donde estaban).
+        const all = [...list()], a = all.findIndex((p) => p.id === ps[i].id), b = all.findIndex((p) => p.id === ps[j].id);
+        [all[a], all[b]] = [all[b], all[a]];
+        saveProviders(all, `${ps[i].nombre} ${up ? "subió" : "bajó"} al lugar ${j + 2}`);
+      }
       return true;
     }
+    const rmv = t("[data-prov-remove]");
+    if (rmv) { const p = by(rmv.dataset.provRemove); if (p && removable(p)) removeFromList(p); return true; }
     const ed = t("[data-prov-edit]");
     if (ed) { const p = by(ed.dataset.provEdit); if (p) provDialog(p); return true; }
     const ts = t("[data-prov-test]");

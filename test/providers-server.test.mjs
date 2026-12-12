@@ -183,6 +183,28 @@ test("providers-ui: el montaje pinta la fila nueva y la clave nunca aparece", as
   } finally { globalThis.document = prev; }
 });
 
+test("providers-ui: 'Quitar de la lista' solo se puede con la IA apagada o sin clave, y las quitadas no se muestran", async () => {
+  const { mountProviders } = await UI();
+  const deps = { api: async () => ({}), toast() {}, btn: (l, o = {}) => `<button ${o.attrs || ""}>${l}</button>`, chip: (t, x) => x, esc: (s) => String(s ?? ""), $: () => null, $$: () => [], openDialog() {}, skeleton: () => "", ajField: () => "", ajInput: () => "", localTime: () => "", setSettings() {} };
+  const box = { innerHTML: "", dataset: {}, addEventListener() {} };
+  const prev = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const mk = (extra) => ({ id: "groq", nombre: "Groq", tipo: "openai-compatible", baseUrl: "https://x.test/v1", model: "m", apiKeyEnv: "", capacidades: ["chat"], activo: true, ...extra });
+    const run = async (p, hidden = []) => {
+      const pv = mountProviders({ ...deps, api: async () => ({ providers: [p], hiddenProviders: hidden }), $: (sel) => (sel === "#prov-list" ? box : null) });
+      await pv.load();
+      return box.innerHTML;
+    };
+    assert.match(await run(mk({ activo: true, status: { keySaved: true, keyLast4: "3456", keySource: "guardada" } })), /data-prov-remove-no="groq" disabled/, "prendida con clave: bloqueado");
+    assert.match(await run(mk({ activo: false, status: { keySaved: true, keyLast4: "3456", keySource: "guardada" } })), /data-prov-remove="groq"/, "apagada con clave: se puede");
+    assert.match(await run(mk({ activo: true, status: { keySaved: false, keySource: null } })), /data-prov-remove="groq"/, "prendida sin clave: se puede");
+    assert.match(await run(mk({ activo: true, status: { keySaved: false, keySource: "env" } })), /data-prov-remove-no="groq"/, "con clave de entorno: bloqueado");
+    assert.doesNotMatch(await run(mk({ activo: false, status: {} }), ["groq"]), /data-prov-row="groq"/, "la quitada no se muestra");
+    assert.match(await run(mk({ activo: false, status: {} }), ["groq"]), /Agregar otra IA/, "y el botón para recuperarla sigue");
+  } finally { globalThis.document = prev; }
+});
+
 test("server: proveedores de IA (estado sin claves, prueba, validación y imágenes generadas)", { timeout: 40000 }, async () => {
   const port = 4690;
   const data = mkdtempSync(path.join(tmpdir(), "asis-prov-"));

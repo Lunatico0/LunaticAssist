@@ -2,7 +2,7 @@ import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PROVIDER_TYPES, CAPABILITIES, DEFAULT_PROVIDERS, migrateProviders, validateProviders, providerStatus, resolveApiKey, chainFor,
+  PROVIDER_TYPES, CAPABILITIES, DEFAULT_PROVIDERS, migrateProviders, validateProviders, hiddenProblem, providerStatus, resolveApiKey, chainFor,
   createExhaustion, forCapability, classifyFailure, failureMessage, wantsWebSearch, wantsImage, webSearchBlock,
 } from "../lib/providers.mjs";
 import { setKeystore, createKeystore } from "../lib/keystore.mjs";
@@ -348,4 +348,16 @@ test("forCapability: Gemini usa su endpoint compatible para chat y el nativo con
   assert.equal(forCapability(g, "imagenes").model, "gemini-3.1-flash-image");
   const o = prov();
   assert.equal(forCapability(o, "chat"), o, "los demas tipos no cambian");
+});
+
+test("hiddenProblem: se puede quitar uno apagado o sin clave; uno prendido con clave, no", () => {
+  const env = { X_KEY: "abc" };
+  const on = prov({ id: "x", activo: true }), off = prov({ id: "y", nombre: "Y", activo: false });
+  assert.equal(hiddenProblem([], [on]), null);
+  assert.equal(hiddenProblem(["y"], [on, off], { env, userKeys: {} }), null, "apagado con clave: se puede");
+  assert.equal(hiddenProblem(["x"], [on], { env: {}, userKeys: {} }), null, "prendido sin clave: se puede");
+  assert.match(hiddenProblem(["x"], [on], { env, userKeys: {} }), /apagala antes/, "prendido con clave de entorno");
+  assert.match(hiddenProblem(["x"], [on], { env: {}, userKeys: { x: "clave-guardada" } }), /apagala antes/, "prendido con clave guardada");
+  assert.ok(hiddenProblem("x", [on]), "no es lista");
+  assert.ok(hiddenProblem(["Mal Id"], [on]), "id inválido");
 });

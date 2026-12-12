@@ -2310,7 +2310,7 @@ const server = http.createServer(async (req, res) => {
     if (m === "GET" && pathname === "/api/providers") {
       const set = await getSettings();
       // keyInvalid: hay una clave guardada que no se pudo descifrar (la UI pide pegarla de nuevo).
-      return json(res, 200, { providers: set.providers.map((p) => ({ ...p, status: { ...providerStatus(p, { exhaustion }), keyInvalid: keystore.info(p.id).invalid === true } })), autoFallback: set.autoFallback, provider: set.provider });
+      return json(res, 200, { providers: set.providers.map((p) => ({ ...p, status: { ...providerStatus(p, { exhaustion }), keyInvalid: keystore.info(p.id).invalid === true } })), autoFallback: set.autoFallback, provider: set.provider, hiddenProviders: set.hiddenProviders || [] });
     }
     // Clave de un proveedor: se guarda cifrada en data/secrets (lib/keystore.mjs). El cuerpo trae la clave
     // en claro: nunca se loguea ni se devuelve, y los errores del almacén no la incluyen.

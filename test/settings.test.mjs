@@ -215,3 +215,29 @@ test("feed (Feed de commits): apagado por defecto, guarda true/false y rechaza l
   }
   assert.equal((await getSettings()).feed, true, "lo inválido no pisa");
 });
+
+test("saveSettings guarda hiddenProviders sin tocar las claves ni la lista, y rechaza quitar uno prendido con clave", async () => {
+  const custom = { id: "mia", nombre: "Mia", tipo: "openai-compatible", baseUrl: "https://mia.test/v1", model: "m", apiKeyEnv: "", capacidades: ["chat"], activo: false };
+  const cur = (await getSettings()).providers;
+  assert.equal((await saveSettings({ providers: [...cur.filter((x) => x.id !== "mia"), custom] })).ok, true);
+  const r = await saveSettings({ hiddenProviders: ["mia", "mia"] });
+  assert.equal(r.ok, true, r.errors.join(" "));
+  const s = await getSettings();
+  assert.deepEqual(s.hiddenProviders, ["mia"], "sin repetidos");
+  assert.ok(s.providers.some((x) => x.id === "mia"), "la lista de proveedores sigue completa");
+  assert.equal((await saveSettings({ hiddenProviders: ["mia"].concat("no mal") })).ok, false);
+  assert.equal((await saveSettings({ hiddenProviders: "mia" })).ok, false);
+  assert.equal((await saveSettings({ hiddenProviders: [] })).ok, true);
+  assert.deepEqual((await getSettings()).hiddenProviders, []);
+  // Prendido y con clave (guardada en settings no existe: se usa la variable de entorno).
+  process.env.MIA_KEY_TEST = "clave-de-prueba";
+  const on = { ...custom, id: "mia", activo: true, apiKeyEnv: "MIA_KEY_TEST" };
+  assert.equal((await saveSettings({ providers: [...cur.filter((x) => x.id !== "mia"), on] })).ok, true);
+  const bad = await saveSettings({ hiddenProviders: ["mia"] });
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(" "), /apagala antes/);
+  // Apagarlo y quitarlo en el mismo guardado sí vale.
+  const both = await saveSettings({ providers: [...cur.filter((x) => x.id !== "mia"), { ...on, activo: false }], hiddenProviders: ["mia"] });
+  assert.equal(both.ok, true, both.errors.join(" "));
+  delete process.env.MIA_KEY_TEST;
+});
