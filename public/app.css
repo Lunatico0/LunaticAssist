@@ -1187,12 +1187,12 @@ button.get:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px;
 .tile { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--control-edge) 45%, transparent); min-width: 0; }
 .tile .v { font-size: 22px; line-height: 28px; font-weight: 600; font-family: var(--font-mono); }
 .bars { display: flex; flex-direction: column; gap: 10px; }
-.bar { display: grid; grid-template-columns: minmax(70px, 140px) minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 14px; }
+.bar { display: grid; grid-template-columns: 140px minmax(0, 1fr) 9ch; align-items: center; gap: 10px; font-size: 14px; }
 .tr { display: block; height: 8px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--control-edge) 45%, transparent); overflow: hidden; }
 .tr i { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
 .tr i[data-tone="warning"] { background: var(--warning); }
 .tr i[data-tone="success"] { background: var(--success); }
-.nm { font-family: var(--font-mono); font-size: 13px; text-align: right; }
+.nm { font-family: var(--font-mono); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sgrid { display: flex; flex-direction: column; overflow-x: auto; }
 .sg-head, .sg-row { display: grid; grid-template-columns: minmax(120px, 1.4fr) minmax(90px, 1fr) 70px 70px 90px minmax(120px, 1fr); gap: 10px; align-items: center; min-width: 620px; padding: 8px 0; font-size: 14px; }
 .sg-head { font-size: 12px; font-weight: 600; color: var(--ink-muted); }

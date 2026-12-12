@@ -150,3 +150,12 @@ test("resumen del horario: lunes a viernes o N días por semana", () => {
   assert.equal(hoursHelp({ workdays: [1, 2, 3], openTime: "08:30", closeTime: "17:00" }), "Arranca a las 08:30 y te pregunta el cierre a las 17:00, 3 días por semana.");
   assert.match(hoursHelp({ workdays: [6], openTime: "09:00", closeTime: "18:00" }), /1 día por semana.$/);
 });
+
+test("barras del gasto: la columna del número tiene ancho fijo para que todas las pistas midan lo mismo", () => {
+  const css = readFileSync(new URL("../public/app.css", import.meta.url), "utf8");
+  const bar = css.match(/\.bar \{[^}]*\}/)[0];
+  assert.match(bar, /grid-template-columns:[^;]*\s\d+(\.\d+)?ch;/);
+  const nm = css.match(/\.nm \{[^}]*\}/)[0];
+  assert.match(nm, /tabular-nums/);
+  assert.match(nm, /text-align: right/);
+});
