@@ -2010,6 +2010,18 @@ function anchorChatBottom(msgs) {
   });
   chatAnchor.observe(msgs);
 }
+/**
+ * Corre `resize` (que cambia el alto del cuadro de escribir) cuidando el fondo del chat: si estabas al fondo,
+ * seguís al fondo. Se hace en el acto, sin esperar al ResizeObserver:
+ * al achicar y volver a agrandar el cuadro, el navegador recorta el scroll y el aviso de scroll
+ * dejaba al chat "leyendo", con los últimos mensajes tapados por el cuadro.
+ */
+function keepChatBottom(msgs, resize) {
+  if (!msgs) return resize();
+  const pin = isNearBottom(msgs);
+  resize();
+  if (pin) msgs.scrollTop = msgs.scrollHeight; // leyendo más arriba lo ajusta anchorChatBottom
+}
 let chatPrev = null; // cómo estaba el chat justo antes del último render(): {top, near, convId, count} o null
 /**
  * Qué hace un redibujo del chat con el scroll. Al fondo si se pidió (mandar, abrir o cambiar de
@@ -2195,7 +2207,7 @@ async function renderChat(host) {
   $("#jump-last", host).addEventListener("click", jumpToLast);
   bindSendMenu(host);
   const ta = $("#ta", host);
-  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(220, Math.round(host.clientHeight * 0.3), ta.scrollHeight) + "px"; syncTrayCompact(); };
+  const grow = () => keepChatBottom(msgs, () => { ta.style.height = "auto"; ta.style.height = Math.min(220, Math.round(host.clientHeight * 0.3), ta.scrollHeight) + "px"; syncTrayCompact(); });
   ta.value = draft;
   if (ta.value) grow();
   const paintGhost = () => {
