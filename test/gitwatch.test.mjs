@@ -243,3 +243,13 @@ test("gitSnapshot: suma viewFiles y viewDirs sin correr comandos de más", async
   assert.deepEqual(s.viewDirs, ["C:\\ws\\demo-web\\capturas"]);
   assert.equal(calls.length, 4);
 });
+
+test("EMPTY_TREE es el hash del árbol vacío de git (si está mal, el diff de los commits de hoy sale vacío)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const src = readFileSync(new URL("../lib/gitwatch.mjs", import.meta.url), "utf8");
+  const m = src.match(/const EMPTY_TREE = "([0-9a-f]+)"/);
+  assert.ok(m, "lib/gitwatch.mjs define EMPTY_TREE");
+  const real = execFileSync("git", ["hash-object", "-t", "tree", "--stdin"], { input: "" }).toString().trim();
+  assert.equal(m[1], real);
+});
