@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_SETTINGS } from "../lib/schedule.mjs";
 import { RECOMMENDED_MODELS, MODEL_JOBS, modelFor } from "../lib/models.mjs";
 import {
-  AJ_SECS, AJ_GROUPS, normSearch, searchAjustes, navStatus, STEPPERS, stepValue, modelsChanged, resetModelsPatch,
+  AJ_SECS, AJ_GROUPS, navAlert, meState, normSearch, searchAjustes, navStatus, STEPPERS, stepValue, modelsChanged, resetModelsPatch,
   chatChain, chatLine, hoursHelp, SETTING_CONTROLS, SETTING_EXEMPT,
 } from "../public/providers-ui.js";
 
@@ -166,4 +166,23 @@ test("Modelos: la fila de sesiones ofrece Automático y el reset la deja en auto
   assert.equal(resetModelsPatch(M).models.session, "auto");
   assert.equal(modelsChanged({ models: {} }, M), false, "sin guardar nada: es auto, no cambiado");
   assert.equal(modelsChanged({ models: { session: "sonnet" } }, M), true);
+});
+
+test("navAlert: etiqueta solo cuando hay algo para resolver", () => {
+  const job = (ok) => ({ lastResult: { ok } });
+  assert.equal(navAlert("asistente", { settings: { active: true }, status: {} }), null);
+  assert.deepEqual(navAlert("asistente", { settings: { active: false } }), { text: "Apagado", tone: "danger" });
+  assert.deepEqual(navAlert("asistente", { settings: { active: true }, status: { assistant: { on: false } } }), { text: "Libre hoy", tone: "warning" });
+  assert.equal(navAlert("sync", { status: { jobs: { mail: job(true) } } }), null);
+  assert.deepEqual(navAlert("sync", { status: { jobs: { mail: job(false), cal: job(false) } } }), { text: "2 fallas", tone: "warning" });
+  assert.deepEqual(navAlert("proveedores", { missingKey: 1 }), { text: "Sin clave", tone: "warning" });
+  assert.equal(navAlert("proveedores", { missingKey: 0 }), null);
+  for (const id of ["modelos", "uso", "gasto", "github", "acerca"]) assert.equal(navAlert(id, { settings: { active: true }, weeklyPct: 50, repos: 2 }), null, id);
+});
+
+test("meState y colores de sección", () => {
+  assert.equal(meState({ settings: { active: true }, status: {} }).tone, "success");
+  assert.equal(meState({ settings: { active: false } }).tone, "danger");
+  assert.equal(meState({ settings: { active: true }, status: { assistant: { on: false } } }).tone, "warning");
+  for (const s of AJ_SECS) assert.match(s.color, /^(teal|amber|green|blue|violet|rose|slate)$/, s.id);
 });

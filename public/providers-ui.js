@@ -121,17 +121,17 @@ export const AJ_GROUPS = [
 ];
 /** Las 11 secciones, en el orden de la columna: línea de abajo y etiqueta "Solo lectura". */
 export const AJ_SECS = [
-  { id: "asistente", label: "Asistente", sub: "Cuándo trabaja solo y cuándo se queda quieto", group: "trabaja", icon: "power" },
-  { id: "avisos", label: "Avisos", sub: "Qué te interrumpe y qué espera", group: "trabaja", icon: "alert" },
-  { id: "sync", label: "Sincronización", sub: "Calendario, Teams, Outlook y Planner", group: "trabaja", icon: "refresh" },
-  { id: "proveedores", label: "Proveedores de IA", sub: "Con qué IA hablás en el chat", group: "ia", icon: "sparkle" },
-  { id: "modelos", label: "Modelos", sub: "Qué modelo usa cada trabajo", group: "ia", icon: "agents" },
-  { id: "uso", label: "Uso y límites", sub: "Topes por día y ahorro", group: "ia", icon: "clock" },
-  { id: "gasto", label: "Gasto", sub: "Tokens de los últimos 7 días", group: "ia", icon: "chart", readOnly: true },
-  { id: "github", label: "GitHub", sub: "Qué repos mira", group: "info", icon: "external", readOnly: true },
-  { id: "atajos", label: "Atajos", sub: "Teclas y captura rápida", group: "info", icon: "sliders", readOnly: true },
-  { id: "apariencia", label: "Apariencia", sub: "Tema Noche o Niebla", group: "info", icon: "moon" },
-  { id: "acerca", label: "Acerca de", sub: "Versión y servidor", group: "info", icon: "info", readOnly: true },
+  { id: "asistente", label: "Asistente", sub: "Cuándo trabaja solo y cuándo se queda quieto", group: "trabaja", icon: "power", color: "teal" },
+  { id: "avisos", label: "Avisos", sub: "Qué te interrumpe y qué espera", group: "trabaja", icon: "alert", color: "amber" },
+  { id: "sync", label: "Sincronización", sub: "Calendario, Teams, Outlook y Planner", group: "trabaja", icon: "refresh", color: "green" },
+  { id: "proveedores", label: "Proveedores de IA", sub: "Con qué IA hablás en el chat", group: "ia", icon: "sparkle", color: "blue" },
+  { id: "modelos", label: "Modelos", sub: "Qué modelo usa cada trabajo", group: "ia", icon: "agents", color: "violet" },
+  { id: "uso", label: "Uso y límites", sub: "Topes por día y ahorro", group: "ia", icon: "clock", color: "teal" },
+  { id: "gasto", label: "Gasto", sub: "Tokens de los últimos 7 días", group: "ia", icon: "chart", readOnly: true, color: "rose" },
+  { id: "github", label: "GitHub", sub: "Qué repos mira", group: "info", icon: "external", readOnly: true, color: "slate" },
+  { id: "atajos", label: "Atajos", sub: "Teclas y captura rápida", group: "info", icon: "sliders", readOnly: true, color: "slate" },
+  { id: "apariencia", label: "Apariencia", sub: "Tema Noche o Niebla", group: "info", icon: "moon", color: "violet" },
+  { id: "acerca", label: "Acerca de", sub: "Versión y servidor", group: "info", icon: "info", readOnly: true, color: "slate" },
 ];
 
 /** Cada clave de settings y la sección donde está su control. */
@@ -252,6 +252,30 @@ export function navStatus(id, ctx = {}) {
     case "acerca": return st.version ? { text: String(st.version), tone: "neutral" } : null;
     default: return null;
   }
+}
+
+/** Etiqueta de la columna izquierda: solo cuando hay algo para resolver (si no, nada). */
+export function navAlert(id, ctx = {}) {
+  const st = ctx.status || {};
+  switch (id) {
+    case "asistente": {
+      if (!(ctx.settings || {}).active) return { text: "Apagado", tone: "danger" };
+      if (st.assistant && st.assistant.on === false) return { text: "Libre hoy", tone: "warning" };
+      return null;
+    }
+    case "sync": {
+      const n = Object.values(st.jobs || {}).filter((j) => j && j.lastResult && j.lastResult.ok === false).length;
+      return n ? { text: `${n} ${n === 1 ? "falla" : "fallas"}`, tone: "warning" } : null;
+    }
+    case "proveedores": return ctx.missingKey > 0 ? { text: "Sin clave", tone: "warning" } : null;
+    default: return null;
+  }
+}
+
+/** Estado de Lunatic arriba de la columna: punto y frase. */
+export function meState(ctx = {}) {
+  const a = navStatus("asistente", ctx);
+  return { tone: a.tone, text: a.text === "Activo" ? "Activo y trabajando" : a.text === "Libre hoy" ? "Libre hoy, sin trabajo" : "Apagado" };
 }
 
 function provSlug(nombre, taken) {
