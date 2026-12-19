@@ -22,18 +22,19 @@ import { TranscriptScanner } from "./lib/transcripts.mjs";
 import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
 import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction, setColdSessions } from "./lib/chat.mjs";
 import { scanSpend, summarizeSpend, coldSessions } from "./lib/spend.mjs";
-import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_TEXT_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
+import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_LINE_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
 import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote, retryDelayMs } from "./lib/sessionturn.mjs";
 import { validateReply, isDuplicateReply, importRepliesFromTimeline, replyKey } from "./lib/agentinbox.mjs";
 import { projectFromSessionName } from "./lib/transcripts.mjs";
-import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened } from "./lib/actions-io.mjs";
-import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay } from "./lib/queue.mjs";
+import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened, onInboxMiss } from "./lib/actions-io.mjs";
+import { decideAttended, novedadItems, recentTurns, NOV_PREFIX } from "./lib/attended.mjs";
+import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay, closeItemsByIds } from "./lib/queue.mjs";
 import os from "node:os";
 import { readLocalImage, resolveLocalFile, localImageRoots } from "./lib/localimage.mjs";
 import { EMPTY_SESSIONS, applySessionEvent, listSessions, uniqueSessionName } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
-import { applyPlan, applyInbox, validateAction, touchesData } from "./lib/actions.mjs";
+import { applyPlan, applyInbox, validateAction, touchesData, markNovedadesSeenFor } from "./lib/actions.mjs";
 import { findOverlaps, toCalendarEvents } from "./lib/personal.mjs";
 import { dueConditionalAlerts, checkCondition, postponeEvent, alertKey, conditionText } from "./lib/personalalerts.mjs";
 import { NotificationWatcher } from "./lib/notifications.mjs";
@@ -529,6 +530,13 @@ function updateNovedades(fn) {
   novChain = run;
   return run;
 }
+// inbox.setStatus sin nada en el inbox: si la persona tiene una novedad en Te necesitan, queda vista.
+onInboxMiss(async (from) => {
+  let ids = [];
+  await updateNovedades((doc) => { const r = markNovedadesSeenFor(doc, from); ids = r.ids; return r.doc; });
+  for (const id of ids) broadcast({ type: "novedad-update", id });
+  return ids.length;
+});
 
 const CAL_NOTIF_WINDOW_MS = 10 * 60 * 1000;
 let lastCalNotifSync = 0;
@@ -1413,6 +1421,34 @@ function updateQueue(fn) {
   queueChain = run;
   return run;
 }
+/**
+ * Cierra de Te necesitan las tarjetas que el turno del chat ya cubre. Decide Claude (sonnet, lib/attended.mjs)
+ * con los últimos 3 turnos; solo corre si hay tarjetas abiertas que nombran algo del turno. Si el turno nació
+ * del botón "Preguntarle al asistente" de una tarjeta (closes = su id), se cierra esa directo, sin IA.
+ */
+async function closeAttendedFor(convId, assistantText, closes = null) {
+  const q = (await readJson("queue.json")) || EMPTY_QUEUE;
+  const nov = (await readJson("novedades.json")) || { items: [] };
+  const all = [...openItems(q, null), ...novedadItems(nov)];
+  let ids;
+  if (typeof closes === "string" && closes) {
+    ids = all.some((i) => i.id === closes) ? [closes] : [];
+    console.log(`te-necesitan: cierre directo por el botón Preguntarle, ${closes}${ids.length ? "" : " (ya no estaba abierta)"}`);
+  } else {
+    const conv = await getConversation(convId);
+    const rt = conv && recentTurns(conv.messages, assistantText);
+    if (!rt) return;
+    ids = await decideAttended({ items: all, turn: rt.turn, prev: rt.prev });
+  }
+  const novIds = ids.filter((id) => id.startsWith(NOV_PREFIX)).map((id) => id.slice(NOV_PREFIX.length));
+  const qIds = ids.filter((id) => !id.startsWith(NOV_PREFIX));
+  if (qIds.length) await updateQueue((cur) => closeItemsByIds(cur, qIds, new Date()));
+  if (novIds.length) {
+    const set = new Set(novIds);
+    await updateNovedades((doc) => { for (const x of doc.items) if (set.has(x.id)) x.seen = true; return doc; });
+    for (const id of novIds) broadcast({ type: "novedad-update", id });
+  }
+}
 let queueSeq = 0;
 const newQueueId = () => `q-${Date.now()}-${queueSeq++}`;
 // Crea ítem: question, decision o teams, o cualquier respuesta con opciones. "info" sin opciones no.
@@ -2016,7 +2052,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           const item = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
           if (!item) return json(res, 400, { error: "Escribí qué guardar." });
-          if (item.length > MEMORY_TEXT_MAX) return json(res, 400, { error: `Es muy largo: máximo ${MEMORY_TEXT_MAX} caracteres.` });
+          if (item.length > MEMORY_LINE_MAX) return json(res, 400, { error: `Es muy largo: máximo ${MEMORY_LINE_MAX} caracteres.` });
           text = await runSerialized(async () => {
             const next = appendMemory(await readMemory(project), item, project);
             await writeMemory(project, next);
@@ -2857,7 +2893,7 @@ function resolveColdFor(convId, now = new Date()) {
 }
 
 /** Mensaje del usuario al chat con streaming SSE. Lo usan el chat y "Pedile a <sesión>" (POST /api/sessions/:name/ask). */
-async function chatSend(res, convId, { text, provider, from, attachments, full, think } = {}) {
+async function chatSend(res, convId, { text, provider, from, attachments, full, think, closes } = {}) {
   // "Pensar más": este turno va con opus por claude -p (no por el vivo, que arrancó con otro modelo).
   const thinkMore = think === true;
   // full: "Retomar completo" (--resume con todo el contexto en vez de la reanudación liviana).
@@ -2896,6 +2932,8 @@ async function chatSend(res, convId, { text, provider, from, attachments, full, 
         : await localTurn(route, { convId: cm[1], text: String(text || "").trim(), send });
       // La fría se cierra solo si el turno leyó las respuestas: si falló o se cortó, sigue abierta.
       if (route.kind === "chat" && msg.status === "ok") await resolveColdFor(cm[1]).catch((e) => console.error("cola:", e.message || e));
+      // Si Claude (haiku) ve que el turno ya cubre una tarjeta (misma persona, proyecto y tema), sale de Te necesitan. En segundo plano.
+      closeAttendedFor(cm[1], msg && msg.content, msg && msg.status === "ok" ? closes : null).catch((e) => console.error("cola:", e.message || e));
       if (from !== "widget") notifyWidget(noticeFromChat(msg));
       broadcast({ type: "chat-updated", convId: cm[1], from: from || "app" });
       if (touchesNotes(msg.actions)) broadcast({ type: "notes" });

@@ -227,3 +227,17 @@ test("validateQueue valida el documento entero", () => {
   assert.equal(validateQueue({ version: 2, items: [] }).ok, false);
   assert.equal(validateQueue(null).ok, false);
 });
+
+// ---------- atendido por el chat ----------
+import { closeItemsByIds } from "../lib/queue.mjs";
+
+test("closeItemsByIds: resuelve solo los abiertos pedidos con la etiqueta del chat y deja el resto", () => {
+  const mk = (id, from) => normalizeQueueItem({ from, text: `Mensaje de ${from}`, kind: "teams" }, { id, now });
+  const q = { version: 1, items: [mk("q-a", "David"), mk("q-b", "Mati")] };
+  const out = closeItemsByIds(q, ["q-a", "q-zzz"], later(3));
+  assert.equal(out.items[0].status, "resolved");
+  assert.equal(out.items[0].resolution.label, "Atendido en el chat");
+  assert.equal(out.items[1].status, "open");
+  assert.equal(closeItemsByIds(q, [], later(3)), q);
+  assert.equal(closeItemsByIds(out, ["q-a"], later(4)), out);
+});

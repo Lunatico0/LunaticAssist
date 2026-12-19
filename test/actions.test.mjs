@@ -1,7 +1,7 @@
 import "./helpers/profile.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseActions, validateAction, applyInbox, applyPlan, applyPersonal, applyNotes, applyFollowups, ACTION_TYPES, touchesData } from "../lib/actions.mjs";
+import { parseActions, validateAction, applyInbox, applyPlan, applyPersonal, applyNotes, applyFollowups, ACTION_TYPES, touchesData, markNovedadesSeenFor } from "../lib/actions.mjs";
 import { ACTIONS_HELP } from "../lib/chat.mjs";
 import { stripActionBlocks } from "../public/md.js";
 
@@ -319,4 +319,19 @@ test("applyFollowups: followup.add suma uno abierto y su deshacer lo saca", () =
 test("el chat conoce followup.add (lista de acciones del prompt)", () => {
   assert.ok(ACTIONS_HELP.includes("followup.add"));
   assert.equal(ACTIONS_HELP.includes("followup.remove"), false, "el deshacer no se anuncia");
+});
+
+test("markNovedadesSeenFor: marca vistas las novedades sin ver de esa persona (todas las palabras del nombre) y deja el resto", () => {
+  const doc = { version: 1, items: [
+    { id: "n1", source: "teams", sender: "Matias Hoyos", title: "Matias Hoyos", seen: false },
+    { id: "n2", source: "teams", sender: "Matias", title: "Matias", seen: false },
+    { id: "n3", source: "teams", sender: "Matias Hoyos", title: "Matias Hoyos", seen: true },
+    { id: "n4", source: "calendario", title: "Se canceló Daily", seen: false },
+  ] };
+  const r = markNovedadesSeenFor(doc, "matías hoyos");
+  assert.deepEqual(r.ids, ["n1"]);
+  assert.equal(r.doc.items.find((i) => i.id === "n1").seen, true);
+  assert.equal(r.doc.items.find((i) => i.id === "n2").seen, false, "otro Matias, no alcanza el nombre suelto");
+  assert.deepEqual(markNovedadesSeenFor(doc, "Fran").ids, []);
+  assert.equal(markNovedadesSeenFor(doc, "").doc, doc);
 });

@@ -361,9 +361,10 @@ export function fullResumeOffer({ meta = null, streaming = false, armed = false 
   return { show, pressed: show && Boolean(armed), label: "Retomar completo" };
 }
 
-/** Cuerpo del POST /api/chat/:id/send. full solo viaja cuando pediste retomar completo. */
-export function chatSendBody({ text, attachments = [], full = false } = {}) {
+/** Cuerpo del POST /api/chat/:id/send. full solo viaja cuando pediste retomar completo; closes, la tarjeta de Te necesitan que originó el mensaje. */
+export function chatSendBody({ text, attachments = [], full = false, closes = null } = {}) {
   const body = { text };
+  if (typeof closes === "string" && closes) body.closes = closes;
   if (attachments && attachments.length) body.attachments = attachments;
   if (full === true) body.full = true;
   return body;

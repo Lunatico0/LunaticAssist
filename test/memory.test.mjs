@@ -131,3 +131,51 @@ test("memoryPromptBlock: el bloque con el proyecto; sin memoria, vacío", () => 
   assert.match(b, /- Usamos pnpm/);
   assert.match(b, /\]$/);
 });
+
+test("memory.add con texto largo no falla: haiku lo condensa a una línea y avisa guardado resumido", async () => {
+  const largo = "Reunión larga con Gina sobre los deploys. ".repeat(40); // ~1600 caracteres
+  const run = () => ({ promise: Promise.resolve({ result: { ok: true, structured: { line: "Gina aprueba los deploys a producción" } } }) });
+  const r = await chat.applyAnyAction({ type: "memory.add", project: "largo-uno", text: largo }, { by: "user", runClaude: run, log: () => {} });
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.summary, /guardado resumido/);
+  assert.equal(readFileSync(path.join(DATA, "memory", "largo-uno.md"), "utf8"), "- Gina aprueba los deploys a producción\n");
+});
+
+test("memory.add con texto largo y haiku caído: se corta a 300 y se guarda igual", async () => {
+  const run = () => ({ promise: Promise.reject(new Error("sin red")) });
+  const r = await chat.applyAnyAction({ type: "memory.add", project: "largo-dos", text: "palabra ".repeat(500) }, { by: "user", runClaude: run, log: () => {} });
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.summary, /guardado resumido, cortado/);
+  const line = readFileSync(path.join(DATA, "memory", "largo-dos.md"), "utf8").trim().slice(2);
+  assert.ok(line.length <= mem.MEMORY_LINE_MAX, `largo ${line.length}`);
+});
+
+test("memory.add con texto largo y haiku que devuelve de más: igual queda en 300", async () => {
+  const run = () => ({ promise: Promise.resolve({ result: { ok: true, structured: { line: "x".repeat(900) } } }) });
+  const r = await chat.applyAnyAction({ type: "memory.add", project: "largo-tres", text: "y".repeat(2000) }, { by: "user", runClaude: run, log: () => {} });
+  assert.equal(r.ok, true, r.error);
+  assert.ok(readFileSync(path.join(DATA, "memory", "largo-tres.md"), "utf8").trim().length <= mem.MEMORY_LINE_MAX + 2);
+});
+
+test("memory.add: pasado el tope de entrada (8000) sigue rechazando", () => {
+  assert.equal(validateAction({ type: "memory.add", project: "demo", text: "x".repeat(8001) }).ok, false);
+  assert.equal(validateAction({ type: "memory.add", project: "demo", text: "x".repeat(2000) }).ok, true, "antes fallaba desde 500");
+});
+
+test("memory.add: una línea que dice lo mismo se actualiza, no se repite", async () => {
+  await mem.writeMemory("dup", "- Los PR van contra develop\n- Gina aprueba los deploys\n");
+  const r = await chat.applyAnyAction({ type: "memory.add", project: "dup", text: "Los PR van siempre contra develop" }, { by: "user", log: () => {} });
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.summary, /actualicé/);
+  assert.equal(await mem.readMemory("dup"), "- Los PR van siempre contra develop\n- Gina aprueba los deploys\n");
+  const u = await chat.applyAnyAction(r.undo, { by: "user", internal: true });
+  assert.equal(u.ok, true);
+  assert.equal(await mem.readMemory("dup"), "- Los PR van contra develop\n- Gina aprueba los deploys\n");
+});
+
+test("sameMemoryLine y upsertMemory: iguales o casi iguales cuentan; distintas no", () => {
+  assert.equal(mem.sameMemoryLine("Usamos pnpm en todo el repo", "usamos PNPM en todo el repo."), true);
+  assert.equal(mem.sameMemoryLine("Gina aprueba los deploys", "El deploy de staging es los jueves"), false);
+  assert.equal(mem.upsertMemory("- Uno dos tres cuatro\n", "Cinco seis siete ocho").updated, false);
+  assert.equal(mem.upsertMemory("", "x".repeat(900)).content.length, mem.MEMORY_LINE_MAX + 3, "upsert nunca pasa de 300");
+});
