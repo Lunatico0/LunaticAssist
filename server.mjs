@@ -30,7 +30,7 @@ import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onS
 import { decideAttended, novedadItems, recentTurns, NOV_PREFIX } from "./lib/attended.mjs";
 import { EMPTY_QUEUE, normalizeQueueItem, addQueueItem, resolveQueueItem, discardQueueItem, reopenQueueItem, repliesWithoutItem, openItems, isOpenOn, closeDay, closeItemsByIds } from "./lib/queue.mjs";
 import os from "node:os";
-import { readLocalImage, resolveLocalFile, localImageRoots } from "./lib/localimage.mjs";
+import { readLocalImage, resolveLocalFile, localImageRoots, openWithDefaultProgram } from "./lib/localimage.mjs";
 import { EMPTY_SESSIONS, applySessionEvent, listSessions, uniqueSessionName } from "./lib/sessions.mjs";
 import { readLiveFiles, readProcStarts, liveSessions, livenessActions } from "./lib/liveness.mjs";
 import { prepRemindersDue, snoozePrep, setMeetingPrep, meetingPrepState } from "./lib/prep.mjs";
@@ -2835,6 +2835,15 @@ const server = http.createServer(async (req, res) => {
       const r = await resolveLocalFile(body && body.path, localImageRoots({ attachDir: ATTACH_DIR, tmp: os.tmpdir() }));
       if (!r.ok) return json(res, r.status, { error: r.error });
       if (!isTestServer() && process.platform === "win32") execFile("explorer.exe", [`/select,${r.path}`], () => {});
+      return json(res, 200, { ok: true });
+    }
+    // "Abrir" de la tarjeta de un archivo: lo abre el programa predeterminado de Windows, sin bajar una copia.
+    if (m === "POST" && pathname === "/api/open-local") {
+      const body = await readBody(req);
+      const r = await resolveLocalFile(body && body.path, localImageRoots({ attachDir: ATTACH_DIR, tmp: os.tmpdir() }));
+      if (!r.ok) return json(res, r.status, { error: r.error });
+      const o = openWithDefaultProgram(r.path, { execFile, testServer: isTestServer() });
+      if (!o.ok) return json(res, o.status || 500, { error: o.error });
       return json(res, 200, { ok: true });
     }
     if (cm && m === "POST" && cm[2]) return chatSend(res, cm[1], await readBody(req));

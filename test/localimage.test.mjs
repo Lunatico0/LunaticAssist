@@ -163,3 +163,42 @@ test("server: GET /api/local-file descarga el archivo y POST /api/reveal valida 
     assert.equal((await fetch(`${base}/api/reveal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 400);
   } finally { server.kill(); await exited; }
 });
+
+import { isOpenableFile, openWithDefaultProgram } from "../lib/localimage.mjs";
+
+test("isOpenableFile: documentos sí; ejecutables y scripts no", () => {
+  for (const n of ["informe.html", "A.HTM", "guia.pdf", "datos.xlsx", "nota.txt", "foto.png"]) assert.equal(isOpenableFile(n), true, n);
+  for (const n of ["setup.exe", "run.bat", "x.cmd", "s.ps1", "a.lnk", "m.msi", "j.js", "sin_extension", "", null]) assert.equal(isOpenableFile(n), false, String(n));
+});
+
+test("openWithDefaultProgram: abre el .html con el programa de Windows, sin shell ni descarga", () => {
+  const calls = [];
+  const execFile = (...a) => calls.push(a);
+  const r = openWithDefaultProgram("C:/Users/x/Desktop/guia.html", { platform: "win32", execFile, testServer: false });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "rundll32.exe");
+  assert.deepEqual(calls[0][1], ["url.dll,FileProtocolHandler", "C:/Users/x/Desktop/guia.html"]);
+});
+
+test("openWithDefaultProgram: no abre ejecutables, ni en el server de test, ni fuera de Windows", () => {
+  const calls = [];
+  const execFile = (...a) => calls.push(a);
+  assert.equal(openWithDefaultProgram("C:/a/setup.exe", { platform: "win32", execFile }).status, 415);
+  assert.equal(openWithDefaultProgram("C:/a/guia.html", { platform: "win32", execFile, testServer: true }).skipped, true);
+  assert.equal(openWithDefaultProgram("/a/guia.html", { platform: "linux", execFile }).ok, false);
+  assert.equal(calls.length, 0);
+});
+
+test("Abrir de la tarjeta de archivo llama a /api/open-local en vez de bajar una copia (código)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const i = app.indexOf('closest("[data-file-open]")');
+  assert.ok(i > 0);
+  const block = app.slice(i, i + 400);
+  assert.match(block, /\/api\/open-local/);
+  assert.doesNotMatch(block, /\.download\s*=|a\.click\(\)/);
+  const srv = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+  assert.match(srv, /pathname === "\/api\/open-local"/);
+  assert.match(srv, /openWithDefaultProgram\(r\.path/);
+});

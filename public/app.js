@@ -2527,9 +2527,8 @@ function observeFileCards() {
     if (e.target.closest("[data-file-reveal]")) { e.preventDefault(); return revealPath(card.dataset.localFile); }
     if (e.target.closest("[data-file-open]")) {
       e.preventDefault();
-      const a = document.createElement("a");
-      a.href = `/api/local-file?path=${encodeURIComponent(card.dataset.localFile)}`; a.download = baseName(card.dataset.localFile);
-      document.body.appendChild(a); a.click(); a.remove();
+      // Lo abre el programa predeterminado de Windows (el server), sin bajar una copia.
+      api("POST", "/api/open-local", { path: card.dataset.localFile }).catch((err) => toast(err.message, "danger"));
     }
   });
   hydrateFileCards();
