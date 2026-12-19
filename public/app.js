@@ -384,13 +384,18 @@ function renderTopbar() {
   const f = bar.contains(document.activeElement) ? document.activeElement : null;
   const key = f && (f.dataset.pop ? `[data-pop="${f.dataset.pop}"]` : f.hasAttribute("data-day-toggle") ? "[data-day-toggle]" : f.getAttribute("href") ? `[href="${f.getAttribute("href")}"]` : null);
   const wide = isWide();
-  bar.innerHTML = `<span class="lg-brand-mark owl" aria-hidden="true"><img src="/icon.svg" alt=""></span>${wide ? `<span class="lg-brand-name brand-name">${esc(S.profile.appName)}</span>` : ""}
-    <nav class="tabs" aria-label="Secciones">${TABS.filter((t) => t.to !== "feed" || feedOn()).map((t) => { const c = t.count ? t.count() : 0; return `<a href="#/${t.to}"${S.route === t.to ? ' aria-current="page"' : ""}>${esc(t.label)}${c ? `<span class="count" aria-label="${c} ${c === 1 ? "cosa te espera" : "cosas te esperan"}">${c}</span>` : ""}</a>`; }).join("")}</nav>
+  const links = TABS.filter((t) => t.to !== "feed" || feedOn()).map((t) => { const c = t.count ? t.count() : 0; return `<a href="#/${t.to}"${S.route === t.to ? ' aria-current="page"' : ""}>${esc(t.label)}${c ? `<span class="count" aria-label="${c} ${c === 1 ? "cosa te espera" : "cosas te esperan"}">${c}</span>` : ""}</a>`; }).join("");
+  // Angosto (pantalla dividida): las secciones se guardan en el búho, como un menú.
+  const cur = TABS.find((t) => t.to === S.route);
+  const pend = TABS.reduce((n, t) => n + (t.count ? t.count() : 0), 0);
+  bar.innerHTML = `${wide
+    ? `<span class="lg-brand-mark owl" aria-hidden="true"><img src="/icon.svg" alt=""></span><span class="lg-brand-name brand-name">${esc(S.profile.appName)}</span><nav class="tabs" aria-label="Secciones">${links}</nav>`
+    : `<button type="button" class="pill owl-menu" data-pop="nav" aria-expanded="${popOpen === "nav"}" aria-controls="pop-nav" aria-label="Secciones${cur ? `, estás en ${esc(cur.label)}` : ""}"><span class="lg-brand-mark owl" aria-hidden="true"><img src="/icon.svg" alt=""></span><span class="owl-cur">${esc(cur ? cur.label : "Menú")}</span>${pend ? `<i class="owl-dot" aria-hidden="true"></i>` : ""}${icon("chevron-down", 14)}</button>`}
     ${searchPill()}
     <span class="grow"></span>
     ${meetPill(wide)}${dayPill()}${savingChips()}${usagePill()}
     <a class="icon-link" href="#/ajustes" aria-label="Ajustes" title="Ajustes"${S.route === "ajustes" ? ' aria-current="page"' : ""}>${icon("sliders")}</a>
-    ${popOpen === "meet" ? meetPop() : popOpen === "usage" ? usagePop() : ""}`;
+    ${popOpen === "meet" ? meetPop() : popOpen === "usage" ? usagePop() : popOpen === "nav" && !wide ? `<nav class="lg-glass pop pop-nav" data-level="3" id="pop-nav" aria-label="Secciones">${links}</nav>` : ""}`;
   placePop();
   if (key) { const el = $(key, bar); if (el) el.focus(); }
 }
@@ -400,6 +405,7 @@ function placePop() {
   if (!pop) return;
   if (!pill) { popOpen = null; pop.remove(); return; }
   const br = bar.getBoundingClientRect(), pr = pill.getBoundingClientRect();
+  if (popOpen === "nav") { pop.style.left = Math.max(0, pr.left - br.left) + "px"; return; }
   pop.style.right = Math.max(0, br.right - pr.right) + "px";
 }
 function closePop(focusPill = false) {
@@ -871,7 +877,7 @@ function notasListHtml(m) {
 /** Detalle de la nota elegida: estado, proyecto, texto (se guarda solo), tres acciones, datos y cierre. */
 function notasDetailHtml(m) {
   const n = m.sel;
-  if (!n) return `<div class="nb-det-empty">${icon("list", 22)}<p class="sm muted">Elegí una nota para verla entera, cambiarle el proyecto o hacer algo con ella.</p></div>`;
+  if (!n) return "";
   const done = Boolean(n.doneAt), id = esc(n.id);
   const made = new Date(n.createdAt);
   const projects = m.projects.filter((p) => p.name !== NOTES.NO_PROJECT);
@@ -915,6 +921,7 @@ function renderNotas(main) {
       <div class="nb-tools"><label class="sr-only" for="nb-q">Buscar notas</label><div class="lg-input-wrap nb-q" data-has-adorn><span class="lg-input-adorn" aria-hidden="true">${icon("search", 16)}</span><input id="nb-q" class="lg-input" type="search" autocomplete="off" placeholder="Buscar en notas y proyectos ( / )" value="${esc(S.nt.q)}"></div>${segmented("nb-order", [{ value: "old", label: "Más viejas" }, { value: "new", label: "Más nuevas" }], S.nt.order, "Orden", "sm")}</div>
       <div class="nb-listbody nb-sc" id="nb-listbody"></div>
     </section>
+    <div class="nb-scrim" data-ndet-close aria-hidden="true"></div>
     <aside class="lg-glass colp nb-det" id="nb-det" data-level="1" aria-label="Detalle de la nota"></aside></div>`;
   main.onclick = notasClick;
   main.onchange = (e) => { const s = e.target.closest("[data-nsel]"); if (s) { if (s.dataset.nsel === "view") S.nt.view = s.value; else S.nt.project = s.value || null; paintNotas(); } };
@@ -956,6 +963,12 @@ function notasSelect(id) {
   S.nt.sel = id; S.nt.detOpen = true;
   paintNotas({ detail: true });
 }
+/** Cierra el sidepanel: guarda lo escrito y deja la grilla sin nota elegida. */
+function notasCloseDetail() {
+  notasAutosave();
+  S.nt.detOpen = false; S.nt.sel = null;
+  paintNotas({ detail: true });
+}
 function notasClick(e) {
   const t = e.target;
   const v = t.closest("[data-nview]");
@@ -969,7 +982,7 @@ function notasClick(e) {
   const c = t.closest("[data-nid]");
   if (c) return notasSelect(c.dataset.nid);
   if (t.closest("[data-nsave]")) return notasSave();
-  if (t.closest("[data-ndet-close]")) { S.nt.detOpen = false; return paintNotas(); }
+  if (t.closest("[data-ndet-close]")) return notasCloseDetail();
   const ps = t.closest("[data-nproject-set]");
   if (ps) return notasSetProject(S.nt.sel, ps.dataset.nprojectSet);
   const a = t.closest("[data-nact]");
@@ -1374,7 +1387,7 @@ async function hoyClick(e) {
     const n = S.novedades.items.find((x) => x.id === nr.dataset.novAsk);
     if (n) askInChat(n.full && n.full.status === "ok"
       ? `Me escribió ${n.sender || n.title}${n.chat ? " en " + n.chat : ""}: "${n.full.text}". Mirá el hilo si hace falta y decime qué me piden y si tengo que responder.`
-      : `Me llegó esta notificación de ${SRC_LABEL[n.source] || n.source}: "${n.title}: ${n.body}". Buscala por MCP, leela completa (con el hilo si hace falta) y decime qué me piden y si tengo que responder.`);
+      : `Me llegó esta notificación de ${SRC_LABEL[n.source] || n.source}: "${n.title}: ${n.body}". Buscala por MCP, leela completa (con el hilo si hace falta) y decime qué me piden y si tengo que responder.`, "nov:" + n.id);
     return;
   }
   if (e.target.closest("[data-sess-open]")) return openSessionDialog();
@@ -2022,6 +2035,20 @@ function keepChatBottom(msgs, resize) {
   resize();
   if (pin) msgs.scrollTop = msgs.scrollHeight; // leyendo más arriba lo ajusta anchorChatBottom
 }
+let chatStick = null; // seguimiento del fondo del chat abierto: { msgs, on } o null
+/**
+ * Después de mandar o abrir una conversación el chat se queda pegado al fondo aunque el contenido crezca
+ * más tarde (imágenes lazy que cargan tras el redibujo, fuentes): sin esto el scroll quedaba corto, el streaming
+ * (que solo sigue a menos de NEAR_BOTTOM) no lo alcanzaba y la vista mostraba la respuesta anterior cortada.
+ * Se suelta apenas el usuario scrollea a mano (rueda, toque, teclas o arrastre de la barra).
+ */
+function stickChatBottom(msgs) {
+  const st = { msgs, on: true };
+  msgs.addEventListener("load", () => { if (st.on) msgs.scrollTop = msgs.scrollHeight; }, true); // las imágenes no burbujean: captura
+  for (const t of ["wheel", "touchmove", "keydown", "pointerdown"]) msgs.addEventListener(t, () => { st.on = false; }, { passive: true });
+  return st;
+}
+const chatSticks = (msgs) => Boolean(chatStick && chatStick.on && chatStick.msgs === msgs);
 let chatPrev = null; // cómo estaba el chat justo antes del último render(): {top, near, convId, count} o null
 /**
  * Qué hace un redibujo del chat con el scroll. Al fondo si se pidió (mandar, abrir o cambiar de
@@ -2170,7 +2197,7 @@ async function renderChat(host) {
       <p class="xs muted drawer-foot">Esc cierra. Ctrl+K abre la paleta, que también las busca.</p>
     </div>
     <div class="chead"><h2 class="chat-h"><button type="button" class="conv-switch" data-open-drawer aria-haspopup="dialog" aria-expanded="false" aria-controls="conv-drawer" title="Conversaciones">${icon("list", 18)}<span class="ttl ellipsis">${esc(conv.title)}</span>${icon("chevron-down", 14)}</button></h2>
-      <span class="grow"></span>${filesButtonHtml()}${segmented("provider", PROVIDERS, prov, "Proveedor del chat", "sm")}${btn("Eliminar conversación", { variant: "ghost", size: "sm", icon: "trash", iconOnly: true, attrs: `data-del-conv="${esc(conv.id)}"` })}${btn("Nueva conversación", { variant: "ghost", size: "sm", icon: "plus", iconOnly: true, attrs: "data-new" })}</div>
+      <span class="grow"></span>${filesButtonHtml()}${provMenuHtml(prov)}${btn("Eliminar conversación", { variant: "ghost", size: "sm", icon: "trash", iconOnly: true, attrs: `data-del-conv="${esc(conv.id)}"` })}${btn("Nueva conversación", { variant: "ghost", size: "sm", icon: "plus", iconOnly: true, attrs: "data-new" })}</div>
     <div class="live" id="live" role="status">${liveHtml()}</div>
     <aside class="shelf" id="shelf" aria-label="Archivos de la conversación"${S.chat.shelf.open ? "" : " hidden"}>${shelfHtml()}</aside>
     <div class="dropzone" aria-hidden="true"><div class="dz-box"><strong>Soltá para adjuntar</strong><span>Imágenes, PDF, Office, zip, texto y código. Hasta 10 por mensaje.</span></div></div>
@@ -2193,15 +2220,12 @@ async function renderChat(host) {
       <p id="ta-hint" class="xs muted ta-hint">${esc(composerHintText(draft))}</p>
     </div>`;
   requestAnimationFrame(() => placeThumbs(host));
-  bindSegmented(host, "provider", async (v) => {
-    try { S.settings = await api("PUT", "/api/settings", { provider: v }); S.status.settings = S.settings; paintAltWarn(); toast(v === "claude" ? "Proveedor: Claude Code" : "Proveedor: alternativo", "info"); }
-    catch (err) { toast(err.message, "danger"); }
-  });
   const msgs = $("#msgs", host);
   const plan = chatScrollPlan(chatPrev, { convId: conv.id, count: conv.messages.length, force: S.chat.forceBottom });
   S.chat.forceBottom = false; chatPrev = null;
   if (plan.bottom) { msgs.scrollTop = msgs.scrollHeight; setJump(false); }
   else { msgs.scrollTop = plan.top; S.chat.unseen = (S.chat.unseen || 0) + plan.added; setJump(true); }
+  chatStick = plan.bottom ? stickChatBottom(msgs) : null;
   anchorChatBottom(msgs);
   msgs.addEventListener("scroll", () => { if (!$("#jump-last").hidden && isNearBottom(msgs)) setJump(false); }, { passive: true });
   $("#jump-last", host).addEventListener("click", jumpToLast);
@@ -2247,7 +2271,7 @@ async function renderChat(host) {
     addAttachments(cd.files);
   });
   for (const id of ["#att-input", "#att-img-input"]) $(id, host).addEventListener("change", (e) => { addAttachments(e.target.files); e.target.value = ""; });
-  bindClipMenu(host);
+  bindClipMenu(host); bindProvMenu();
   paintShelf();
   syncTrayCompact();
   if (!host.dataset.dnd) {
@@ -2276,7 +2300,7 @@ async function renderChat(host) {
     const end = ta.value.length;
     ta.setSelectionRange(caret ? Math.min(caret[0], end) : end, caret ? Math.min(caret[1], end) : end);
   }
-  if (S.chat.pending) { const t = S.chat.pending; S.chat.pending = null; sendMsg(t); }
+  if (S.chat.pending) { const t = S.chat.pending, c = S.chat.pendingCloses; S.chat.pending = null; S.chat.pendingCloses = null; sendMsg(t, [], { closes: c }); }
 }
 // ----- adjuntos en el chat -----
 // Cualquier tipo de archivo. El server vuelve a validar todo (bytes, tamaño, cantidad): acá es para avisar rápido.
@@ -2375,6 +2399,34 @@ async function uploadAttachments(convId) {
   }
   return out;
 }
+/** Proveedor del chat como desplegable: el botón dice cuál está y el menú deja cambiarlo. */
+function provMenuHtml(prov) {
+  const cur = PROVIDERS.find((x) => x.value === prov) || PROVIDERS[0];
+  return `<div class="chat-prov"><button type="button" class="lg-btn lg-btn-glass prov-btn" data-size="sm" data-prov-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="prov-menu" aria-label="Proveedor del chat: ${esc(cur.label)}"><span class="prov-cur">${esc(cur.label)}</span>${icon("chevron-down", 14)}</button>
+    <div class="lg-glass prov-menu" id="prov-menu" role="menu" aria-label="Proveedor del chat" hidden>${PROVIDERS.map((x) => `<button type="button" class="send-mi" role="menuitemradio" aria-checked="${x.value === cur.value}" data-prov-pick="${esc(x.value)}">${icon(x.value === cur.value ? "check" : "sparkle", 16)}<span>${esc(x.label)}</span></button>`).join("")}</div></div>`;
+}
+function toggleProvMenu(open) {
+  const menu = $("#prov-menu"), b = $("[data-prov-toggle]");
+  if (!menu || !b) return;
+  const next = open === undefined ? menu.hidden : open;
+  menu.hidden = !next; b.setAttribute("aria-expanded", String(next));
+  if (next) { const on = $('[aria-checked="true"]', menu) || $(".send-mi", menu); if (on) on.focus(); }
+}
+async function pickProvider(v) {
+  toggleProvMenu(false);
+  const cur = (S.settings && S.settings.provider) || "claude";
+  const it = PROVIDERS.find((x) => x.value === v);
+  if (!it) return;
+  const host = $(".chat-prov");
+  if (host) host.outerHTML = provMenuHtml(v);
+  if (v === cur) return;
+  try { S.settings = await api("PUT", "/api/settings", { provider: v }); S.status.settings = S.settings; paintAltWarn(); toast(v === "claude" ? "Proveedor: Claude Code" : "Proveedor: alternativo", "info"); }
+  catch (err) { toast(err.message, "danger"); const h = $(".chat-prov"); if (h) h.outerHTML = provMenuHtml(cur); }
+}
+function bindProvMenu() {
+  const outside = (e) => { if (!$("#prov-menu")) return document.removeEventListener("pointerdown", outside, true); if (!e.target.closest(".chat-prov")) toggleProvMenu(false); };
+  document.addEventListener("pointerdown", outside, true);
+}
 /** Menú del clip: elegir una imagen o cualquier archivo. */
 function toggleClipMenu(open) {
   const menu = $("#clip-menu"), b = $("[data-attach]");
@@ -2454,10 +2506,15 @@ function hydrateFileCards(root = document) {
     info.then((j) => {
       if (!c.isConnected) return;
       const sz = c.querySelector("[data-file-size]");
-      if (j && j.ok) { if (sz) sz.textContent = `${fmtBytes(j.size)} · `; return; }
-      c.dataset.missing = "1";
-      if (sz) sz.textContent = "Ya no está en la carpeta · ";
-      for (const b of c.querySelectorAll("button, a")) { b.setAttribute("aria-disabled", "true"); b.tabIndex = -1; if (b.tagName === "BUTTON") b.disabled = true; }
+      if (j && j.ok) { if (sz) sz.textContent = `${fmtBytes(j.size)} · `; }
+      else {
+        c.dataset.missing = "1";
+        if (sz) sz.textContent = "Ya no está en la carpeta · ";
+        for (const b of c.querySelectorAll("button, a")) { b.setAttribute("aria-disabled", "true"); b.tabIndex = -1; if (b.tagName === "BUTTON") b.disabled = true; }
+      }
+      // el texto nuevo puede sumar una línea a la tarjeta: si el chat va pegado al fondo, que siga ahí
+      const msgs = c.closest("#msgs");
+      if (msgs && chatSticks(msgs)) msgs.scrollTop = msgs.scrollHeight;
     });
   }
 }
@@ -2710,6 +2767,9 @@ async function chatClick(e) {
   }
   const del = e.target.closest("[data-del-conv]");
   if (del) return confirmDeleteConv(del.dataset.delConv);
+  if (e.target.closest("[data-prov-toggle]")) return toggleProvMenu();
+  const pp = e.target.closest("[data-prov-pick]");
+  if (pp) return pickProvider(pp.dataset.provPick);
   if (e.target.closest("[data-attach]")) return toggleClipMenu();
   const pick = e.target.closest("[data-attach-pick]");
   if (pick) { toggleClipMenu(false); return $(pick.dataset.attachPick === "img" ? "#att-img-input" : "#att-input").click(); }
@@ -2814,11 +2874,12 @@ function flashCopied(el, label) {
   setTimeout(() => { el.textContent = label; el.closest("button")?.removeAttribute("data-copied"); }, 2000);
 }
 /** Le pide algo al asistente en el chat de Hoy (lo usan las novedades de Te necesitan). */
-function askInChat(text) {
+function askInChat(text, closes = null) {
   S.chat.pending = text;
+  S.chat.pendingCloses = closes;
   if (isChatShown()) rerenderChat(); else location.hash = "#/hoy";
 }
-async function sendMsg(text, atts = [], { think = false } = {}) {
+async function sendMsg(text, atts = [], { think = false, closes = null } = {}) {
   const conv = S.chat.conv;
   const full = S.chat.fullResume === conv.id; // Retomar completo: vale para este mensaje y se apaga
   S.chat.fullResume = null;
@@ -2835,13 +2896,13 @@ async function sendMsg(text, atts = [], { think = false } = {}) {
   msgs.appendChild(live); msgs.scrollTop = msgs.scrollHeight;
   const bubble = $(".bubble", live), thinking = $(".thinking", live);
   let text2 = "", raf = 0;
-  const paint = () => { raf = 0; bubble.innerHTML = renderMarkdown(stripActionBlocks(text2)) + '<span class="caret" aria-hidden="true"></span>'; if (isNearBottom(msgs)) msgs.scrollTop = msgs.scrollHeight; else if (msgs.isConnected) setJump(true); };
+  const paint = () => { raf = 0; bubble.innerHTML = renderMarkdown(stripActionBlocks(text2)) + '<span class="caret" aria-hidden="true"></span>'; if (isNearBottom(msgs) || chatSticks(msgs)) msgs.scrollTop = msgs.scrollHeight; else if (msgs.isConnected) setJump(true); };
   const setThinking = (t) => { thinking.style.display = ""; $(".shimmer", thinking).textContent = t; };
   // Avisos en línea (cambio de proveedor, búsqueda fallida): quedan sobre el texto mientras dura este turno.
   const addNote = (t) => { const n = document.createElement("p"); n.className = "msg-note"; n.setAttribute("role", "status"); n.innerHTML = `${icon("info", 14)}<span>${esc(t)}</span>`; live.insertBefore(n, bubble); };
   let final = null;
   try {
-    const res = await fetch(`/api/chat/${conv.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(withThink(H.chatSendBody({ text, attachments: atts.map((a) => a.name), full }), think)) });
+    const res = await fetch(`/api/chat/${conv.id}/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(withThink(H.chatSendBody({ text, attachments: atts.map((a) => a.name), full, closes }), think)) });
     if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || `Error ${res.status}`); }
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -3805,7 +3866,7 @@ function vistaLocalCurrent() {
 // y guarda el historial de pedidos de ese archivo. Mirar no usa Claude; solo "Pedir" lo usa.
 const VB_RANGE_KEY = "asistente-vista-range";
 const VB_SEEN_KEY = "asistente-vista-seen-files";
-const VB = { range: null, q: "", files: [], loaded: false, err: null, sel: null, ver: null, code: false, size: "escritorio", vers: {}, panel: false, asking: false, draft: "", busy: false, seen: null };
+const VB = { range: null, q: "", files: [], loaded: false, err: null, sel: null, ver: null, code: false, size: "escritorio", vers: {}, panel: null, list: true, asking: false, draft: "", busy: false, seen: null };
 const vbDayKey = (v) => T.localDateKey(new Date(v));
 const vbTime = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }); };
 const vbSeenMap = () => {
@@ -3859,10 +3920,11 @@ function renderVista(main) {
   }
   document.body.dataset.fit = "1";
   vbRange();
-  main.innerHTML = `<div class="vb" id="vb-root" data-det="${VB.panel ? "open" : "closed"}">
+  if (VB.panel === null) VB.panel = window.innerWidth >= 1280;
+  main.innerHTML = `<div class="vb" id="vb-root" data-det="${VB.panel ? "open" : "closed"}" data-list="${VB.list ? "open" : "closed"}">
     <aside class="lg-glass colp vb-list" data-level="1" aria-label="Archivos para ver" id="vb-listcol">
       <div class="vb-top">
-        <div class="vb-title"><h1 class="ptitle" id="vb-h">Vista</h1><span class="muted xs" id="vb-count" aria-live="polite"></span><span class="grow"></span>${btn("Marcar vistos", { variant: "ghost", size: "sm", icon: "check", attrs: "data-vb-seen" })}</div>
+        <div class="vb-title"><h1 class="ptitle" id="vb-h">Vista</h1><span class="muted xs" id="vb-count" aria-live="polite"></span><span class="grow"></span>${btn("Marcar vistos", { variant: "ghost", size: "sm", icon: "check", attrs: "data-vb-seen" })}${btn("Ocultar lista", { variant: "ghost", size: "sm", icon: "x", iconOnly: true, attrs: "data-vb-listclose" })}</div>
         <div class="lg-input-wrap" data-has-adorn><span class="lg-input-adorn" aria-hidden="true">${icon("search", 16)}</span><input id="vb-q" class="lg-input" type="search" autocomplete="off" placeholder="Buscar archivo o proyecto" aria-label="Buscar archivos" value="${esc(VB.q)}"></div>
         <div class="vb-rng">${segmented("vrange", V.VIEW_RANGES.map((r) => ({ value: r.id, label: r.label })), vbRange(), "Período", "sm")}${btn("Artifacts de esta PC", { variant: "ghost", size: "sm", icon: "external", attrs: "data-vb-local" })}</div>
       </div>
@@ -3888,6 +3950,13 @@ async function vbLoad() {
     const data = await api("GET", "/api/vista?range=todo");
     VB.files = (data.groups || []).flatMap((g) => g.files.map((f) => ({ ...f, mtimeMs: Date.parse(f.mtime), session: g.session, project: g.project || "", sessionState: g.state || null })))
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    // Un mismo archivo puede venir de dos sesiones: queda una sola fila, la de la sesión viva si hay.
+    const byPath = new Map();
+    for (const f of VB.files) {
+      const k = f.path.toLowerCase(), prev = byPath.get(k);
+      if (!prev || (prev.sessionState === "cerrada" && f.sessionState !== "cerrada")) byPath.set(k, f);
+    }
+    VB.files = VB.files.filter((f) => byPath.get(f.path.toLowerCase()) === f);
     VB.err = null;
   } catch (err) { VB.err = err.message; }
   VB.loaded = true;
@@ -3982,7 +4051,8 @@ function vbPaintViewer() {
     vbWatchStart(f);
   }
   const act = $("#vb-act", host);
-  act.innerHTML = `${V.hasWidths(f.kind) ? segmented("vsize", V.VIEW_SIZES.map((s) => ({ value: s.id, label: s.label })), VB.size, "Ancho del visor", "sm") : ""}
+  act.innerHTML = `${btn("Lista", { variant: "glass", size: "sm", icon: "list", attrs: `data-vb-list aria-controls="vb-listcol" aria-pressed="${VB.list}"` })}
+    ${V.hasWidths(f.kind) ? segmented("vsize", V.VIEW_SIZES.map((s) => ({ value: s.id, label: s.label })), VB.size, "Ancho del visor", "sm") : ""}
     ${codeOk ? btn(code ? "Ver como se ve" : "Ver código", { variant: "glass", size: "sm", icon: code ? "eye" : "list", attrs: `data-vb-code aria-pressed="${code}"` }) : ""}
     ${btn("Abrir afuera", { variant: "glass", size: "sm", icon: "external", attrs: "data-vb-open" })}
     ${btn("Detalle", { variant: "glass", size: "sm", icon: "sidebar", attrs: "data-vb-det aria-controls=\"vb-det\"" })}`;
@@ -4139,14 +4209,23 @@ function vbSetDetail(open) {
   if (r) r.dataset.det = open ? "open" : "closed";
   if (open) { const x = $("[data-vb-detclose]"); if (x) x.focus(); }
 }
+function vbSetList(open) {
+  VB.list = open;
+  const r = $("#vb-root");
+  if (r) r.dataset.list = open ? "open" : "closed";
+  const b = $("[data-vb-list]");
+  if (b) b.setAttribute("aria-pressed", String(open));
+}
 function vbClick(e) {
   const t = e.target;
   const sel = t.closest("[data-vb-sel]");
   if (sel) return vbSelect(sel.dataset.vbSel);
   if (t.closest("[data-vb-seen]")) { vbMarkSeen(vbVisible()); store.set(VISTA_SEEN_KEY, String(Date.now())); vbPaintList(); return; }
   if (t.closest("[data-vb-local]")) { S.vista.tab = "local"; vistaWatchStop(); render(); return; }
-  if (t.closest("[data-vb-det]")) return vbSetDetail(true);
+  if (t.closest("[data-vb-det]")) return vbSetDetail(!VB.panel);
   if (t.closest("[data-vb-detclose]")) return vbSetDetail(false);
+  if (t.closest("[data-vb-list]")) return vbSetList(!VB.list);
+  if (t.closest("[data-vb-listclose]")) return vbSetList(false);
   const ver = t.closest("[data-vb-ver]");
   if (ver) { VB.ver = ver.dataset.vbVer === "latest" ? null : Number(ver.dataset.vbVer); vbPaintViewer(); return; }
   if (t.closest("[data-vb-code]")) { VB.code = !VB.code; vbPaintViewer(); return; }
@@ -5437,7 +5516,10 @@ document.addEventListener("keydown", (e) => {
   }
   if (S.route === "notas" && notasKeydown(e)) return;
   if (e.key !== "Escape" || $("#modal-root .lg-scrim")) return;
+  if (S.route === "notas" && S.nt.detOpen && S.nt.sel) { e.preventDefault(); notasCloseDetail(); return; }
   if (popOpen) { e.preventDefault(); closePop(true); return; }
+  const pm = document.getElementById("prov-menu");
+  if (pm && !pm.hidden) { e.preventDefault(); toggleProvMenu(false); const b = $("[data-prov-toggle]"); if (b) b.focus(); return; }
   if (S.route === "calendario" && S.cal.sel) { e.preventDefault(); closeEvPop(true); return; }
   const d = document.getElementById("conv-drawer");
   if (d && !d.hidden) { e.preventDefault(); toggleDrawer(false); return; }

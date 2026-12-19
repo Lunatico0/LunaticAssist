@@ -92,9 +92,9 @@ test("lista: cargando muestra 4 tarjetas esqueleto", () => {
   assert.equal((html.match(/lg-skel/g) || []).length, 4);
 });
 
-test("detalle: sin selección, el texto de ayuda", () => {
+test("detalle: sin selección no hay nada (sin estado vacío): el sidepanel solo existe con una nota", () => {
   const S = mkState();
-  assert.match(build(S, "notasDetailHtml", model(S)), /Elegí una nota para verla entera, cambiarle el proyecto o hacer algo con ella\./);
+  assert.equal(build(S, "notasDetailHtml", model(S)), "");
 });
 
 test("detalle: estado, proyectos con aria-pressed, textarea con tope, tres acciones con costo, datos y pie", () => {
