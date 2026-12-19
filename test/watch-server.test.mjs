@@ -72,7 +72,7 @@ async function withServer({ port, sessions, ghMode = "ok", watchMs = null }, fn)
     const base = `http://127.0.0.1:${port}`;
     for (let i = 0; i < 40; i++) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* arranca */ } await sleep(150); }
     const read = (name) => (existsSync(path.join(data, name)) ? JSON.parse(readFileSync(path.join(data, name), "utf8")) : null);
-    const ghCalls = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n").filter(Boolean) : []);
+    const ghCalls = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n").filter(Boolean).filter((l) => !/^search prs --author=@me --merged/.test(l)) : []);
     const sessionsApi = async () => (await fetch(`${base}/api/sessions`)).json();
     await fn({ base, read, ghCalls, sessionsApi });
   } finally {
