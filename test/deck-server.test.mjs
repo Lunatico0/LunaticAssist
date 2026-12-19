@@ -62,7 +62,7 @@ test("GET /api/deck: waiting cuenta cada mensaje entrante posterior al marcador 
       assert.equal(d.version, 1);
       assert.equal(d.state, "waiting");
       assert.equal(d.unanswered, 3, "cuenta aunque la última de conv-ccc sea del usuario");
-      assert.deepEqual(d.last, { conversationId: "conv-ccc", summary: "Resumen 9", content: "Contenido 9", suggestions: [], ts: T(9) });
+      assert.deepEqual(d.last, { conversationId: "conv-ccc", title: "conv-ccc", summary: "Resumen 9", content: "Contenido 9", suggestions: [], ts: T(9) });
     },
   });
 });

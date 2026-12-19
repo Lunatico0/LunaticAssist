@@ -21,7 +21,14 @@ test("computeDeck idle: todo leído, last es el último mensaje entrante de cual
   ], { readAt: at("2026-12-03T00:00:00.000Z") });
   assert.equal(d.state, "idle");
   assert.equal(d.unanswered, 0);
-  assert.deepEqual(d.last, { conversationId: "conv-bbb", summary: "Resumen 2026-12-02T09:00:00.000Z", content: "Contenido 2026-12-02T09:00:00.000Z", suggestions: ["Seguí"], ts: "2026-12-02T09:00:00.000Z" });
+  assert.deepEqual(d.last, { conversationId: "conv-bbb", title: "conv-bbb", summary: "Resumen 2026-12-02T09:00:00.000Z", content: "Contenido 2026-12-02T09:00:00.000Z", suggestions: ["Seguí"], ts: "2026-12-02T09:00:00.000Z" });
+});
+
+test("computeDeck: last.title sale del título de la conversación, y es string vacío si no tiene", () => {
+  const d = computeDeck([{ id: "c-1", title: "VelaGo Help", messages: [a("2026-12-01T10:00:00.000Z")] }]);
+  assert.equal(d.last.title, "VelaGo Help");
+  const sin = computeDeck([{ id: "c-2", messages: [a("2026-12-01T10:00:00.000Z")] }]);
+  assert.equal(sin.last.title, "");
 });
 
 const g = (ts, extra = {}) => ({ id: `g-${ts}`, role: "agent", from: "kiosko-0a", content: `Aviso ${ts}. Detalle.`, ts, delivered: false, ...extra });
