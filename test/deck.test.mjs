@@ -21,14 +21,16 @@ test("computeDeck idle: todo leído, last es el último mensaje entrante de cual
   ], { readAt: at("2026-12-03T00:00:00.000Z") });
   assert.equal(d.state, "idle");
   assert.equal(d.unanswered, 0);
-  assert.deepEqual(d.last, { conversationId: "conv-bbb", title: "conv-bbb", summary: "Resumen 2026-12-02T09:00:00.000Z", content: "Contenido 2026-12-02T09:00:00.000Z", suggestions: ["Seguí"], ts: "2026-12-02T09:00:00.000Z" });
+  assert.deepEqual(d.last, { conversationId: "conv-bbb", title: "Asistente", summary: "Resumen 2026-12-02T09:00:00.000Z", content: "Contenido 2026-12-02T09:00:00.000Z", suggestions: ["Seguí"], ts: "2026-12-02T09:00:00.000Z" });
 });
 
-test("computeDeck: last.title sale del título de la conversación, y es string vacío si no tiene", () => {
+test("computeDeck: last.title es Asistente si responde el asistente, y el proyecto si es un aviso de sesión", () => {
   const d = computeDeck([{ id: "c-1", title: "VelaGo Help", messages: [a("2026-12-01T10:00:00.000Z")] }]);
-  assert.equal(d.last.title, "VelaGo Help");
-  const sin = computeDeck([{ id: "c-2", messages: [a("2026-12-01T10:00:00.000Z")] }]);
-  assert.equal(sin.last.title, "");
+  assert.equal(d.last.title, "Asistente");
+  const ag = computeDeck([conv("c-2", [g("2026-12-01T10:00:00.000Z", { project: "LunaticDeck" })])]);
+  assert.equal(ag.last.title, "LunaticDeck");
+  const sinProj = computeDeck([conv("c-3", [g("2026-12-01T10:00:00.000Z")])]);
+  assert.equal(sinProj.last.title, "kiosko-0a");
 });
 
 const g = (ts, extra = {}) => ({ id: `g-${ts}`, role: "agent", from: "kiosko-0a", content: `Aviso ${ts}. Detalle.`, ts, delivered: false, ...extra });
