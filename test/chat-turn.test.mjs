@@ -872,3 +872,10 @@ test("el rol explica los archivos de cualquier tipo y cómo entregar archivos de
   assert.doesNotMatch(chat.IMAGES_HELP, /[\u2013\u2014]/);
   assert.ok(chat.ROLE.includes(chat.IMAGES_HELP));
 });
+
+test("server: tras un turno del usuario, las respuestas de sesión sin entregar vuelven a la cola de resúmenes", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../server.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  assert.match(src, /async function requeueStranded\(convId\)[\s\S]*?strandedReplies\(conv\.messages\)[\s\S]*?sessionTurns\.notify\(convId\)/);
+  assert.match(src, /msg\.status === "ok" \|\| msg\.status === "cancelled"\)\) await requeueStranded\(cm\[1\]\)/);
+});

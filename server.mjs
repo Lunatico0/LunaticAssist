@@ -23,7 +23,7 @@ import { runSync, isSyncRunning, cancelAllSyncs } from "./lib/sync.mjs";
 import { sendChat, stopChat, chatBusy, chatBusyWith, newConversation, undoChatAction, repairConversation, appendAgentReply, setLiveRunner, roleLive, runSessionTurn, contextPrompt, prepareResume, liveSystemPrompt, applyAnyAction, setColdSessions } from "./lib/chat.mjs";
 import { scanSpend, summarizeSpend, coldSessions } from "./lib/spend.mjs";
 import { readMemory, writeMemory, resolveMemoryProject, wordCount, memoryFullError, MEMORY_MAX_WORDS, MEMORY_LINE_MAX, appendMemory, memoryItems, removeMemoryLine } from "./lib/memory.mjs";
-import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote, retryDelayMs } from "./lib/sessionturn.mjs";
+import { SessionTurnQueue, sessionTurnDecision, conversationWarm, warmMinutesLeft, coldTurnEstimate, resumeEstimates, clip, resumeMode, wakeCounts, heldNote, retryDelayMs, strandedReplies } from "./lib/sessionturn.mjs";
 import { validateReply, isDuplicateReply, importRepliesFromTimeline, replyKey } from "./lib/agentinbox.mjs";
 import { projectFromSessionName } from "./lib/transcripts.mjs";
 import { applyAction, readPersonal, readNotes, syncPlanTimes, runSerialized, onSessionOpened, onInboxMiss } from "./lib/actions-io.mjs";
@@ -504,6 +504,19 @@ async function runSessionFor(convId) {
   // Un reintento que vuelve a fallar no repite el aviso crudo: ya salió con el primer error.
   if (!(r.status === "error" && attempt > 0)) notifyWidget(noticeFromWake(r.msg));
   console.log(`${liveStamp()} turno de sesión: ${r.count} respuesta(s) de ${r.msg.from} por ${r.live ? "el vivo" : "--resume"}, ${r.status}${typeof r.cost === "number" ? `, US$ ${r.cost.toFixed(3)}` : ""}${r.msg.error ? ` (${r.msg.error})` : ""}`);
+}
+/**
+ * Terminó un turno del usuario que leyó sus respuestas pendientes: lo que sigue sin entregar llegó mientras
+ * tanto (por ejemplo cuando la conversación rotaba a una sesión nueva por estar fría) y nadie lo resumió.
+ * Vuelve a la cola de turnos de sesión: ya con la sesión nueva caliente, la resume y avisa.
+ */
+async function requeueStranded(convId) {
+  const conv = await getConversation(convId);
+  const left = conv ? strandedReplies(conv.messages) : [];
+  if (!left.length) return 0;
+  console.log(`${liveStamp()} turno de sesión: ${left.length} respuesta(s) de ${[...new Set(left.map((m) => m.from))].join(", ")} llegaron durante el turno, vuelven a la cola`);
+  sessionTurns.notify(convId);
+  return left.length;
 }
 /** Reabre un ítem resuelto cuando lo que lo resolvió falló ("Procesar ahora", acción local); si ya no está resuelto, no hace nada. */
 async function reopenResolved(itemId) {
@@ -2932,6 +2945,8 @@ async function chatSend(res, convId, { text, provider, from, attachments, full, 
         : await localTurn(route, { convId: cm[1], text: String(text || "").trim(), send });
       // La fría se cierra solo si el turno leyó las respuestas: si falló o se cortó, sigue abierta.
       if (route.kind === "chat" && msg.status === "ok") await resolveColdFor(cm[1]).catch((e) => console.error("cola:", e.message || e));
+      // Las respuestas de sesión que entraron durante el turno (no las leyó) no se pierden: vuelven a la cola.
+      if (route.kind === "chat" && (msg.status === "ok" || msg.status === "cancelled")) await requeueStranded(cm[1]).catch((e) => console.error("cola:", e.message || e));
       // Si Claude (haiku) ve que el turno ya cubre una tarjeta (misma persona, proyecto y tema), sale de Te necesitan. En segundo plano.
       closeAttendedFor(cm[1], msg && msg.content, msg && msg.status === "ok" ? closes : null).catch((e) => console.error("cola:", e.message || e));
       if (from !== "widget") notifyWidget(noticeFromChat(msg));

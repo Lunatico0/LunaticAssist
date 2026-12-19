@@ -300,3 +300,37 @@ test("retryDelayMs: espera creciente y corta después de los intentos", () => {
   assert.equal(retryDelayMs(-1), null);
   assert.equal(retryDelayMs(undefined), null);
 });
+
+test("strandedReplies: lo que llegó sin entregar durante un turno vuelve; lo ya leído o dicho por el usuario no", async () => {
+  const { strandedReplies } = await import("../lib/sessionturn.mjs");
+  const msgs = [
+    { id: "u1", role: "user", content: "hola" },
+    { id: "a1", role: "agent", from: "s1", content: "leída por el turno", delivered: true },
+    { id: "a2", role: "agent", from: "s2", content: "llegó mientras la conversación rotaba", delivered: false },
+    { id: "n1", role: "notice", content: "nota" },
+  ];
+  assert.deepEqual(strandedReplies(msgs).map((m) => m.id), ["a2"]);
+  assert.deepEqual(strandedReplies(msgs, ["a2"]), [], "las que el turno ya leyó no cuentan");
+  assert.deepEqual(strandedReplies(null), []);
+});
+
+test("respuesta que llega con la conversación rotando a una sesión nueva: queda en cola y se entrega a la sesión nueva", async () => {
+  const { strandedReplies } = await import("../lib/sessionturn.mjs");
+  // Conversación fría: el mensaje del usuario la rota a una sesión liviana; la respuesta llega a mitad del turno.
+  const conv = { claudeSessionId: "vieja", claudeStarted: true, messages: [{ id: "u0", role: "user", ts: "2026-12-19T10:00:00Z" }, { id: "m0", role: "assistant", ts: "2026-12-19T10:01:00Z" }] };
+  const now = new Date("2026-12-19T12:00:00Z");
+  applyResumeMode(conv, resumeMode({ now, conv }), { now, newSessionId: "nueva" });
+  assert.equal(conv.claudeSessionId, "nueva");
+  conv.messages.push({ id: "u1", role: "user", ts: now.toISOString() });
+  conv.messages.push({ id: "a1", role: "agent", from: "sesion", content: "listo", ts: now.toISOString(), delivered: false });
+  const delivered = [];
+  const q = new SessionTurnQueue({ windowMs: 10, retryMs: 10, run: async (id) => { delivered.push({ id, to: conv.claudeSessionId, left: strandedReplies(conv.messages).length }); } });
+  const release = q.hold();
+  q.notify("c1"); // la respuesta llegó con el turno del usuario en curso
+  await wait(40);
+  assert.deepEqual(delivered, [], "retenida mientras corre el turno del usuario");
+  conv.claudeStarted = true; delete conv.lightResume; // el turno termina bien en la sesión nueva
+  release();
+  await wait(60);
+  assert.deepEqual(delivered, [{ id: "c1", to: "nueva", left: 1 }], "se entrega después, a la sesión nueva");
+});
