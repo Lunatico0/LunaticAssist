@@ -22,7 +22,19 @@ function body(src, signature) {
 }
 
 test("el arranque del dia solo va si lo de trabajo corre", () => {
-  assert.match(chatSrc, /dayStartPending\(now\) && workFlowOn\(now, settings, await getState\(\)\)/);
+  assert.match(chatSrc, /dayStartPending\(now\) && dayStartDue\(now, settings\) && workFlowOn\(now, settings, await getState\(\)\)/);
+});
+
+test("dayStartDue: el dia nuevo no arranca antes de las 9 AM Argentina (despues de las 00:00 'Sin trabajo hoy' ya vencio)", async () => {
+  const { dayStartDue } = await import("../lib/schedule.mjs");
+  const at = (hhmm) => new Date(`2026-12-20T${hhmm}:00-03:00`);
+  assert.equal(dayStartDue(at("00:05"), {}), false, "recien pasada la medianoche");
+  assert.equal(dayStartDue(at("08:59"), {}), false);
+  assert.equal(dayStartDue(at("09:00"), {}), true);
+  assert.equal(dayStartDue(at("15:30"), {}), true);
+  assert.equal(dayStartDue(at("09:30"), { openTime: "10:00" }), false, "respeta el horario de entrada configurado");
+  assert.equal(dayStartDue(at("10:00"), { openTime: "10:00" }), true);
+  assert.equal(dayStartDue(at("08:00"), { openTime: "roto" }), false, "horario roto: cae al 09:00");
 });
 
 test("server: onNovedad, plannerTick, watchTick y artifactTick vuelven si esta fuera del flujo de trabajo", () => {
