@@ -1,0 +1,3 @@
+#!/bin/sh
+# Quita las lineas Co-Authored-By de cualquier commit
+sed -i "/^[Cc]o-[Aa]uthored-[Bb]y:/d" "$1"
