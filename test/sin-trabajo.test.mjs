@@ -22,7 +22,7 @@ function body(src, signature) {
 }
 
 test("el arranque del dia solo va si lo de trabajo corre", () => {
-  assert.match(chatSrc, /dayStartPending\(now\) && dayStartDue\(now, settings\) && workFlowOn\(now, settings, await getState\(\)\)/);
+  assert.match(chatSrc, /dayStartPending\(now\) && dayStartDue\(now, settings\) && workFlowOn\(now, settings, stateNow\)/);
 });
 
 test("dayStartDue: el dia nuevo no arranca antes de las 9 AM Argentina (despues de las 00:00 'Sin trabajo hoy' ya vencio)", async () => {

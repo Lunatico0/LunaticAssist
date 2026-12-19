@@ -69,7 +69,8 @@ import { readPlanner, writePlanner, pendingPlanner, markQueued, plannerCard } fr
 import { makeRunner, createGitWatch, sessionChanges, createTtlCache, watchedRepos, ghAuthState, WATCH_EVERY_MIN } from "./lib/gitwatch.mjs";
 import { ghFetch, ghChanges, nextGhDoc, ghForSession, readGh, writeGh } from "./lib/ghwatch.mjs";
 import { getProfile, publicProfile } from "./lib/profile.mjs";
-import { stuckCandidate, stuckCheck, stuckCard, needsStuckCard, folderActivityMs, focusTerminal, remindStuck } from "./lib/stuck.mjs";
+import { isMeetingChange, isEmptyNovedad, noticeText, addNotices } from "./lib/meetchange.mjs";
+import { resolvedStuckIds, stuckCandidate, stuckCheck, stuckCard, needsStuckCard, folderActivityMs, focusTerminal, remindStuck } from "./lib/stuck.mjs";
 import { resolveView, resolveViewLexical, resolveLocalArtifact, resolveAbsolute, contentTypeOf, cspFor, parseRange, isRawable, vistaToday, scanViewable, markdownPage, changeRequestText, createWatchHub, viewKind, withHiddenFix, VIEW_PREFIX, VIEW_WATCH_PREFIX } from "./lib/view.mjs";
 import { saveVersion, listVersions, versionFile, addAsk, closeAsksByReply, closeAsksByChange, asksFor } from "./lib/vistastore.mjs";
 import { createArtifactSync, artifactHash, artifactRequestText, ARTIFACTS_FILE, ARTIFACT_TICK_MS } from "./lib/artifacts.mjs";
@@ -562,6 +563,10 @@ async function onNovedad(n) {
   if (!workFlowOn(new Date(), settings, await getState())) return;
   const imp = classifyImportance(n, { groups: settings.importantGroups, people: settings.importantPeople });
   const item = { ...n, important: imp.important, reason: imp.reason, sender: imp.sender, chat: imp.chat, text: imp.text, seen: !imp.important };
+  // Un cambio de reunión o una novedad vacía (imagen suelta, solo un nombre) no es tarjeta de Te necesitan.
+  const change = isMeetingChange({ title: n.title, body: n.body, text: imp.text });
+  const quiet = change || isEmptyNovedad(item);
+  if (quiet) item.seen = true;
   let dup = false;
   await updateNovedades((doc) => {
     if (doc.items.some((x) => x.id === n.id)) { dup = true; return doc; }
@@ -574,8 +579,9 @@ async function onNovedad(n) {
   if (n.source === "teams" && item.sender) {
     runSerialized(() => closeFollowupsFor([{ from: item.sender, at: n.at || new Date().toISOString() }])).catch((e) => console.error("seguimientos:", e));
   }
+  if (change) await updateState((s) => addNotices(s, [{ id: `nov-${n.id}`, text: noticeText({ sender: imp.sender, title: n.title, text: imp.text }), at: n.at || undefined }]));
   const fx = effectsForNovedad(item, settings);
-  notifyWidget(fx.widget);
+  if (!quiet) notifyWidget(fx.widget);
   // Modo ahorro: la ventana del sync se duplica y la lectura completa usa Haiku con tope a la mitad.
   // Desde el 95 % semanal ninguno de los dos corre solo (el botón de la novedad sí).
   const sv = savingNow(settings, await getState());
@@ -587,7 +593,7 @@ async function onNovedad(n) {
     }
     return;
   }
-  if (fx.fullRead && sv.backgroundAllowed) fullReadFor(item, backgroundSettings(settings, sv)).then((r) => r.done).catch((e) => console.error("leer completo:", e));
+  if (fx.fullRead && !quiet && sv.backgroundAllowed) fullReadFor(item, backgroundSettings(settings, sv)).then((r) => r.done).catch((e) => console.error("leer completo:", e));
 }
 
 /**
@@ -1030,6 +1036,11 @@ async function ghTick(sessions, now) {
  * callada hasta el próximo pedido a esa sesión.
  */
 async function stuckTick(sessions, now) {
+  // Una tarjeta de sesión trabada que ya se resolvió (contestó, se cerró) se cierra sola.
+  await updateQueue(async (q) => {
+    const ids = resolvedStuckIds(q, sessions);
+    return ids.length ? closeItemsByIds(q, ids, now) : null;
+  });
   const candidates = sessions.filter((s) => stuckCandidate(s, now));
   if (!candidates.length) return;
   const tl = await scanner.scan();
@@ -1038,7 +1049,7 @@ async function stuckTick(sessions, now) {
   for (const s of candidates) {
     const act = activity[sessionKey(s.name)] || null;
     const folderMs = await folderActivityMs(s.cwd, gitWatch.get(s.cwd));
-    const r = stuckCheck(s, { now, transcriptMs: act ? act.mtimeMs : null, folderMs, pendingTool: act ? act.pendingTool : null });
+    const r = stuckCheck(s, { now, transcriptMs: act ? act.mtimeMs : null, folderMs, pendingTool: act ? act.pendingTool : null, finished: Boolean(act && act.finished) });
     if (!r.stuck) continue;
     await updateQueue(async (q) => {
       if (!needsStuckCard(q, s.name, r.askedAt)) return null;

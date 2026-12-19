@@ -244,8 +244,8 @@ test("buildTimeline: sessionActivity por nombre (en minúsculas) con el mtime y 
     { file: "C.jsonl", sessionId: "S-C", project: { key: "acme", name: "Acme" }, records: [], agentName: "demo-1", mtimeMs: 500, pendingTool: { id: "x", name: "Bash", ts: null } },
   ];
   const act = buildTimeline(files).sessionActivity;
-  assert.deepEqual(act["acme-54"], { mtimeMs: 1000, pendingTool: { id: "t", name: "Bash", ts: null } });
-  assert.deepEqual(act["demo-1"], { mtimeMs: 2000, pendingTool: null }, "gana el transcript más nuevo");
+  assert.deepEqual(act["acme-54"], { mtimeMs: 1000, pendingTool: { id: "t", name: "Bash", ts: null }, finished: false });
+  assert.deepEqual(act["demo-1"], { mtimeMs: 2000, pendingTool: null, finished: false }, "gana el transcript más nuevo");
 });
 
 test("TranscriptScanner: sessionActivity desde los archivos reales, sin parsear los tool_result largos (3.3)", async () => {
