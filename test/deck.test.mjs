@@ -3,7 +3,7 @@ import "./helpers/profile.mjs";
 // Lógica pura: sin server, sin disco.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeDeck, deckSafe, deckKey, createDeckNotifier } from "../lib/deck.mjs";
+import { computeDeck, deckSafe, deckKey, createDeckNotifier, RECENT_MAX } from "../lib/deck.mjs";
 
 const a = (ts, extra = {}) => ({ id: `m-${ts}`, role: "assistant", content: `Contenido ${ts}`, summary: `Resumen ${ts}`, ts, status: "ok", ...extra });
 const u = (ts) => ({ id: `u-${ts}`, role: "user", content: "hola", ts });
@@ -11,7 +11,7 @@ const conv = (id, messages) => ({ id, title: id, messages });
 const at = (iso) => Date.parse(iso);
 
 test("computeDeck idle: sin conversaciones el estado es idle y last null", () => {
-  assert.deepEqual(computeDeck([]), { version: 1, state: "idle", unanswered: 0, last: null });
+  assert.deepEqual(computeDeck([]), { version: 1, state: "idle", unanswered: 0, last: null, recent: [] });
 });
 
 test("computeDeck idle: todo leído, last es el último mensaje entrante de cualquier conversación", () => {
@@ -101,7 +101,7 @@ test("computeDeck: sin summary guardado usa el derivado del contenido y suggesti
 
 test("deckSafe error: si el cálculo falla, state error", async () => {
   const d = await deckSafe(async () => { throw new Error("disco"); });
-  assert.deepEqual(d, { version: 1, state: "error", unanswered: 0, last: null });
+  assert.deepEqual(d, { version: 1, state: "error", unanswered: 0, last: null, recent: [] });
 });
 
 test("deckSafe readAt: acepta número, null, función sync y async; si la función falla, state error", async () => {
@@ -174,4 +174,84 @@ test("computeDeck: last es el más reciente entre avisos y respuestas del asiste
   ]);
   assert.equal(d.unanswered, 2);
   assert.equal(d.last.conversationId, "conv-bbb");
+});
+
+const T = (min) => `2026-12-01T10:${String(min).padStart(2, "0")}:00.000Z`;
+
+test("recent: RECENT_MAX es 5", () => {
+  assert.equal(RECENT_MAX, 5);
+});
+
+test("recent: sin entrantes es una lista vacía (solo mensajes del usuario)", () => {
+  assert.deepEqual(computeDeck([conv("conv-aaa", [u(T(1))])]).recent, []);
+  assert.deepEqual(computeDeck([]).recent, []);
+});
+
+test("recent: un solo mensaje entrante, con el mismo formato que last", () => {
+  const d = computeDeck([conv("conv-aaa", [a(T(1), { suggestions: ["Uno"] })])]);
+  assert.equal(d.recent.length, 1);
+  assert.deepEqual(d.recent[0], { conversationId: "conv-aaa", title: "Asistente", summary: `Resumen ${T(1)}`, content: `Contenido ${T(1)}`, suggestions: ["Uno"], ts: T(1) });
+  assert.deepEqual(d.recent[0], d.last);
+});
+
+test("recent: más de RECENT_MAX se corta a 5 y va del más nuevo al más viejo", () => {
+  const msgs = [1, 2, 3, 4, 5, 6, 7].map((m) => a(T(m)));
+  const d = computeDeck([conv("conv-aaa", msgs)]);
+  assert.deepEqual(d.recent.map((r) => r.ts), [T(7), T(6), T(5), T(4), T(3)]);
+  assert.equal(d.unanswered, 7, "unanswered no cambia");
+});
+
+test("recent: mezcla varias conversaciones, avisos de sesión y respuestas; ignora al usuario", () => {
+  const d = computeDeck([
+    conv("conv-aaa", [a(T(1)), u(T(2)), a(T(6))]),
+    conv("conv-bbb", [g(T(3), { project: "LunaticDeck" }), u(T(9))]),
+    conv("conv-ccc", [a(T(4)), a(T(5))]),
+  ]);
+  assert.deepEqual(d.recent.map((r) => [r.conversationId, r.ts]), [["conv-aaa", T(6)], ["conv-ccc", T(5)], ["conv-ccc", T(4)], ["conv-bbb", T(3)], ["conv-aaa", T(1)]]);
+  assert.equal(d.recent[3].title, "LunaticDeck");
+});
+
+test("recent: recent[0] coincide con last cuando last es el entrante más nuevo, con y sin leídos", () => {
+  const convs = [conv("conv-aaa", [a(T(1)), a(T(8))]), conv("conv-bbb", [a(T(5))])];
+  assert.deepEqual(computeDeck(convs).recent[0], computeDeck(convs).last);
+  const read = computeDeck(convs, { readAt: at(T(30)) });
+  assert.equal(read.unanswered, 0);
+  assert.deepEqual(read.recent[0], read.last);
+  assert.equal(read.recent.length, 3, "recent no depende del marcador de lectura");
+});
+
+test("recent: un mensaje aparece una sola vez", () => {
+  const d = computeDeck([conv("conv-aaa", [a(T(1)), a(T(2))]), conv("conv-bbb", [a(T(3))])]);
+  const keys = d.recent.map((r) => `${r.conversationId}|${r.ts}`);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(keys.length, 3);
+});
+
+test("deckKey: cambia cuando entra un mensaje nuevo a recent aunque last y unanswered no cambien", () => {
+  const before = computeDeck([conv("conv-aaa", [a(T(5)), a(T(1))])], { readAt: at(T(0)) });
+  // Entra un mensaje viejo (anterior a last) en otra conversación: last y unanswered iguales, recent distinto.
+  const after = computeDeck([conv("conv-aaa", [a(T(5)), a(T(1))]), conv("conv-bbb", [a(T(3))])], { readAt: at(T(4)) });
+  const b2 = computeDeck([conv("conv-aaa", [a(T(5)), a(T(1))])], { readAt: at(T(4)) });
+  assert.equal(b2.unanswered, after.unanswered);
+  assert.deepEqual(b2.last, after.last);
+  assert.notEqual(deckKey(b2), deckKey(after));
+  assert.notEqual(deckKey(before), deckKey(computeDeck([conv("conv-aaa", [a(T(5)), a(T(1)), a(T(6))])], { readAt: at(T(0)) })));
+});
+
+test("deckKey: sin cambios en recent la clave es la misma, y tolera un deck sin recent", () => {
+  const x = computeDeck([conv("conv-aaa", [a(T(1))])]);
+  const y = computeDeck([conv("conv-aaa", [a(T(1), { content: "otro" })])]);
+  assert.equal(deckKey(x), deckKey(y));
+  assert.doesNotThrow(() => deckKey({ state: "idle", unanswered: 0, last: null }));
+});
+
+test("createDeckNotifier: emite cuando solo cambia recent", async () => {
+  let convs = [conv("conv-aaa", [a(T(5))])];
+  const out = [];
+  const n = createDeckNotifier({ load: async () => convs, readAt: () => at(T(30)), emit: (d) => out.push(d) });
+  await n.baseline();
+  convs = [conv("conv-aaa", [a(T(5))]), conv("conv-bbb", [a(T(2))])];
+  await n.refresh();
+  assert.equal(out.length, 1);
+  assert.equal(out[0].recent.length, 2);
 });

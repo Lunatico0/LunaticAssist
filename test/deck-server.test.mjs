@@ -45,7 +45,7 @@ test("GET /api/deck: sin conversaciones es idle y last null", { timeout: 40000 }
   await withServer(4631, { run: async ({ base }) => {
     const r = await fetch(`${base}/api/deck`);
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { version: 1, state: "idle", unanswered: 0, last: null });
+    assert.deepEqual(await r.json(), { version: 1, state: "idle", unanswered: 0, last: null, recent: [] });
   } });
 });
 
@@ -63,6 +63,8 @@ test("GET /api/deck: waiting cuenta cada mensaje entrante posterior al marcador 
       assert.equal(d.state, "waiting");
       assert.equal(d.unanswered, 3, "cuenta aunque la última de conv-ccc sea del usuario");
       assert.deepEqual(d.last, { conversationId: "conv-ccc", title: "Asistente", summary: "Resumen 9", content: "Contenido 9", suggestions: [], ts: T(9) });
+      assert.deepEqual(d.recent.map((r) => r.ts), [T(9), T(5), T(2)], "recent: entrantes de todas las conversaciones, el más nuevo primero");
+      assert.deepEqual(d.recent[0], d.last);
     },
   });
 });
